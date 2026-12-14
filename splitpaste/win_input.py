@@ -1,0 +1,342 @@
+"""Windows Win32 helpers for non-activating topmost windows, key injection, and hotkeys."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+from ctypes import wintypes
+
+IS_WINDOWS = sys.platform == "win32"
+
+# Window style constants
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_NOACTIVATE = 0x08000000
+
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+
+# Window messages
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
+WM_HOTKEY = 0x0312
+
+# Hotkey modifiers
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+
+# Virtual-Key codes
+VK_TAB = 0x09
+VK_RETURN = 0x0D
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
+VK_MENU = 0x12  # Alt
+VK_RIGHT = 0x27
+VK_DOWN = 0x28
+VK_S = 0x53
+VK_V = 0x56
+
+POST_KEY_VK_MAP: dict[str, int | None] = {
+    "tab": VK_TAB,
+    "enter": VK_RETURN,
+    "down": VK_DOWN,
+    "right": VK_RIGHT,
+    "none": None,
+}
+
+# SendInput structures
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+
+if IS_WINDOWS:
+    ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [
+            ("ki", KEYBDINPUT),
+            ("mi", MOUSEINPUT),
+            ("hi", HARDWAREINPUT),
+        ]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("union", _INPUTUNION),
+        ]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        _GetWindowLongPtr = user32.GetWindowLongPtrW
+        _SetWindowLongPtr = user32.SetWindowLongPtrW
+        _GetWindowLongPtr.restype = ctypes.c_ssize_t
+        _SetWindowLongPtr.restype = ctypes.c_ssize_t
+        _GetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int]
+        _SetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    else:
+        _GetWindowLongPtr = user32.GetWindowLongW
+        _SetWindowLongPtr = user32.SetWindowLongW
+        _GetWindowLongPtr.restype = ctypes.c_long
+        _SetWindowLongPtr.restype = ctypes.c_long
+        _GetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int]
+        _SetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+
+    user32.RegisterHotKey.argtypes = [
+        wintypes.HWND,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+
+
+def set_app_user_model_id(app_id: str = "SplitPaste.App") -> None:
+    """Set explicit AppUserModelID so Windows taskbar displays the app's own icon."""
+    if not IS_WINDOWS:
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass
+
+
+def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
+    """Apply WS_EX_NOACTIVATE (and optional topmost) while keeping the taskbar icon."""
+    if not IS_WINDOWS or not hwnd:
+        return
+
+    ex_style = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
+    ex_style &= ~WS_EX_TOOLWINDOW
+    ex_style |= WS_EX_NOACTIVATE | WS_EX_APPWINDOW
+    if always_on_top:
+        ex_style |= WS_EX_TOPMOST
+    else:
+        ex_style &= ~WS_EX_TOPMOST
+
+    _SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style)
+    insert_after = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST
+    user32.SetWindowPos(
+        hwnd,
+        insert_after,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+
+
+def parse_hotkey(hotkey_str: str) -> tuple[int, int] | None:
+    """Parse a human-readable hotkey like 'Ctrl+Alt+V' into (modifiers, vk).
+
+    Supports Ctrl, Alt, Shift, Win modifiers plus A-Z, 0-9, and F1-F12.
+    """
+    if not hotkey_str:
+        return None
+    tokens = [t.strip().upper() for t in hotkey_str.split("+") if t.strip()]
+    if len(tokens) < 2:
+        return None
+
+    mod_map = {
+        "CTRL": MOD_CONTROL,
+        "CONTROL": MOD_CONTROL,
+        "ALT": MOD_ALT,
+        "SHIFT": MOD_SHIFT,
+        "WIN": MOD_WIN,
+    }
+
+    modifiers = 0
+    key_token = tokens[-1]
+    for mod in tokens[:-1]:
+        if mod not in mod_map:
+            return None
+        modifiers |= mod_map[mod]
+
+    if modifiers == 0:
+        return None
+
+    vk: int | None = None
+    if len(key_token) == 1 and ("A" <= key_token <= "Z" or "0" <= key_token <= "9"):
+        vk = ord(key_token)
+    elif key_token.startswith("F") and key_token[1:].isdigit():
+        num = int(key_token[1:])
+        if 1 <= num <= 12:
+            vk = 0x70 + (num - 1)  # VK_F1 = 0x70
+
+    if vk is None:
+        return None
+    return modifiers, vk
+
+
+def register_global_hotkey(hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+    """Register a Windows global hotkey for *hwnd*."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.RegisterHotKey(hwnd, hotkey_id, modifiers | MOD_NOREPEAT, vk))
+
+
+def unregister_global_hotkey(hwnd: int, hotkey_id: int) -> None:
+    """Unregister a previously registered global hotkey."""
+    if not IS_WINDOWS or not hwnd:
+        return
+    user32.UnregisterHotKey(hwnd, hotkey_id)
+
+
+def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
+    flags = KEYEVENTF_KEYUP if key_up else 0
+    return INPUT(
+        type=INPUT_KEYBOARD,
+        union=_INPUTUNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)),
+    )
+
+
+def _send_inputs(inputs: list[INPUT]) -> None:
+    if not IS_WINDOWS or not inputs:
+        return
+    array_type = INPUT * len(inputs)
+    arr = array_type(*inputs)
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+
+def _release_held_modifiers() -> None:
+    """Release Ctrl/Alt/Shift if currently held down (e.g., when triggered by a global hotkey)."""
+    if not IS_WINDOWS:
+        return
+    to_release: list[INPUT] = []
+    for vk in (VK_CONTROL, VK_MENU, VK_SHIFT):
+        if user32.GetAsyncKeyState(vk) & 0x8000:
+            to_release.append(_make_key_input(vk, key_up=True))
+    if to_release:
+        _send_inputs(to_release)
+        time.sleep(0.015)
+
+
+def send_paste_and_post_key(post_key: str = "tab", paste_delay_ms: int = 60) -> None:
+    """Simulate Ctrl+V in the currently focused window, followed by an optional key."""
+    if not IS_WINDOWS:
+        return
+
+    _release_held_modifiers()
+
+    # Send Ctrl + V
+    _send_inputs(
+        [
+            _make_key_input(VK_CONTROL, key_up=False),
+            _make_key_input(VK_V, key_up=False),
+            _make_key_input(VK_V, key_up=True),
+            _make_key_input(VK_CONTROL, key_up=True),
+        ]
+    )
+
+    vk_post = POST_KEY_VK_MAP.get(post_key)
+    if vk_post is not None:
+        time.sleep(max(0.01, paste_delay_ms / 1000.0))
+        _send_inputs(
+            [
+                _make_key_input(vk_post, key_up=False),
+                _make_key_input(vk_post, key_up=True),
+            ]
+        )
+
+
+def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
+    """Read all text entries from Windows 10/11 Clipboard History (Win+V).
+
+    Returns a list of ``(text, "HH:MM:SS")`` tuples ordered newest-first.
+    Returns an empty list if not on Windows, WinRT is unavailable, or history is disabled.
+    """
+    if not IS_WINDOWS:
+        return []
+    try:
+        import asyncio
+        from winrt.windows.applicationmodel.datatransfer import (
+            Clipboard,
+            ClipboardHistoryItemsResultStatus,
+            StandardDataFormats,
+        )
+    except Exception:
+        return []
+
+    async def _fetch() -> list[tuple[str, str]]:
+        if not Clipboard.is_history_enabled():
+            return []
+        result = await Clipboard.get_history_items_async()
+        if result.status != ClipboardHistoryItemsResultStatus.SUCCESS:
+            return []
+
+        entries: list[tuple[str, str]] = []
+        for item in result.items:
+            if len(entries) >= limit:
+                break
+            try:
+                if not item.content.contains(StandardDataFormats.text):
+                    continue
+                text = await item.content.get_text_async()
+                if not text or not text.strip():
+                    continue
+                ts = item.timestamp.astimezone().strftime("%H:%M:%S")
+                entries.append((text, ts))
+            except Exception:
+                continue
+        return entries
+
+    try:
+        return asyncio.run(_fetch())
+    except Exception:
+        return []

@@ -1,0 +1,63 @@
+"""Unit tests for configuration persistence, custom delimiters, and hotkey parsing."""
+
+from pathlib import Path
+
+from splitpaste.config import AppConfig, load_config, save_config
+from splitpaste.splitter import SplitOptions, split_text
+from splitpaste.win_input import MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
+
+
+def test_config_save_and_load_roundtrip(tmp_path: Path):
+    cfg_file = tmp_path / "settings.json"
+    cfg = AppConfig(
+        theme="dark",
+        opacity=0.85,
+        always_on_top=False,
+        custom_delimiters="|、",
+        post_key="enter",
+        click_delay_ms=50,
+        paste_delay_ms=120,
+        hotkey_paste_next="Ctrl+Shift+V",
+    )
+    save_config(cfg, cfg_file)
+    loaded = load_config(cfg_file)
+    assert loaded.theme == "dark"
+    assert loaded.opacity == 0.85
+    assert loaded.always_on_top is False
+    assert loaded.custom_delimiters == "|、"
+    assert loaded.post_key == "enter"
+    assert loaded.click_delay_ms == 50
+    assert loaded.paste_delay_ms == 120
+    assert loaded.hotkey_paste_next == "Ctrl+Shift+V"
+
+
+def test_config_sanitizes_out_of_range_values(tmp_path: Path):
+    cfg_file = tmp_path / "bad.json"
+    cfg_file.write_text(
+        '{"theme": "neon", "opacity": 0.1, "paste_delay_ms": 9999, "close_action": "unknown"}',
+        encoding="utf-8",
+    )
+    loaded = load_config(cfg_file)
+    assert loaded.theme == "light"
+    assert loaded.opacity == 0.5
+    assert loaded.paste_delay_ms == 500
+    assert loaded.close_action == "minimize"
+
+
+def test_config_fallback_on_corrupted_json(tmp_path: Path):
+    cfg_file = tmp_path / "corrupt.json"
+    cfg_file.write_text("{not valid json", encoding="utf-8")
+    loaded = load_config(cfg_file)
+    assert loaded == AppConfig()
+
+
+def test_custom_delimiters_splitting():
+    opts = SplitOptions(comma=False, semicolon=False, space=False, newline=False, custom_delimiters="|、")
+    assert split_text("苹果|香蕉、橘子|西瓜", opts) == ["苹果", "香蕉", "橘子", "西瓜"]
+
+
+def test_parse_hotkey_valid_and_invalid():
+    assert parse_hotkey("Ctrl+Alt+V") == (MOD_CONTROL | MOD_ALT, ord("V"))
+    assert parse_hotkey("ctrl + shift + F5") == (MOD_CONTROL | MOD_SHIFT, 0x74)
+    assert parse_hotkey("V") is None
+    assert parse_hotkey("Ctrl+InvalidKey") is None

@@ -221,3 +221,28 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- SplitPaste project additions ---
+# IDEs & editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local user config & runtime files
+settings.json
+history.json
+*.bak
+*.tmp
+logs/
+
+# Packaging / executables
+release/
+*.exe
+

@@ -1,0 +1,35 @@
+"""Unit tests for the text splitting engine."""
+
+from splitpaste.splitter import SplitOptions, split_text
+
+
+def test_split_default_comma_semicolon_newline():
+    text = "张三, 李四，王五;赵六；钱七\n孙八\r\n周九"
+    assert split_text(text) == ["张三", "李四", "王五", "赵六", "钱七", "孙八", "周九"]
+
+
+def test_split_space_disabled_by_default():
+    text = "Hello World, Foo Bar"
+    assert split_text(text) == ["Hello World", "Foo Bar"]
+
+
+def test_split_space_enabled():
+    text = "alpha  beta\tgamma　delta"
+    opts = SplitOptions(comma=False, semicolon=False, newline=False, space=True)
+    assert split_text(text, opts) == ["alpha", "beta", "gamma", "delta"]
+
+
+def test_split_ignores_empty_segments():
+    text = "a,, ,;\n\nb;"
+    assert split_text(text) == ["a", "b"]
+
+
+def test_split_no_delimiters_returns_whole_text():
+    text = "keep, everything; together\nline2"
+    opts = SplitOptions(comma=False, semicolon=False, space=False, newline=False)
+    assert split_text(text, opts) == ["keep, everything; together\nline2"]
+
+
+def test_split_empty_input():
+    assert split_text("") == []
+    assert split_text("   \n\t  ") == []

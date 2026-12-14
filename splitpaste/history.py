@@ -1,0 +1,134 @@
+"""Clipboard history model and JSON persistence for SplitPaste."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from splitpaste.splitter import SplitOptions, split_text
+
+DEFAULT_HISTORY_PATH = Path(__file__).resolve().parent.parent / "history.json"
+
+
+@dataclass
+class HistoryEntry:
+    """One copied clipboard text entry, kept in history and split on demand."""
+
+    raw_text: str
+    entry_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+    created_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
+    collapsed: bool = False
+    pasted_indices: set[int] = field(default_factory=set)
+
+    def split_items(self, options: SplitOptions) -> list[str]:
+        return split_text(self.raw_text, options)
+
+
+class ClipboardHistory:
+    """Ordered list of copied clipboard entries (newest first), never overwriting prior copies."""
+
+    def __init__(self, max_entries: int = 50) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self.entries: list[HistoryEntry] = []
+
+    def add(self, text: str, created_at: str | None = None) -> HistoryEntry | None:
+        """Insert *text* at the top of history.
+
+        If an identical raw_text already exists, move it to the top and refresh its timestamp.
+        """
+        if not text or not text.strip():
+            return None
+
+        time_str = created_at or datetime.now().strftime("%H:%M:%S")
+        for idx, existing in enumerate(self.entries):
+            if existing.raw_text == text:
+                entry = self.entries.pop(idx)
+                entry.created_at = time_str
+                entry.collapsed = False
+                self.entries.insert(0, entry)
+                return entry
+
+        entry = HistoryEntry(raw_text=text, created_at=time_str)
+        self.entries.insert(0, entry)
+        self.trim()
+        return entry
+
+    def merge_system_history(self, items: list[tuple[str, str]]) -> int:
+        """Merge newest-first ``(text, timestamp)`` items from OS clipboard history."""
+        added = 0
+        for text, ts in reversed(items):
+            if self.add(text, created_at=ts) is not None:
+                added += 1
+        return added
+
+    def remove(self, entry_id: str) -> bool:
+        for idx, entry in enumerate(self.entries):
+            if entry.entry_id == entry_id:
+                self.entries.pop(idx)
+                return True
+        return False
+
+    def clear(self) -> None:
+        self.entries.clear()
+
+    def reset_pasted(self) -> None:
+        for entry in self.entries:
+            entry.pasted_indices.clear()
+
+    def get(self, entry_id: str) -> HistoryEntry | None:
+        for entry in self.entries:
+            if entry.entry_id == entry_id:
+                return entry
+        return None
+
+    def set_max_entries(self, max_entries: int) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self.trim()
+
+    def trim(self) -> None:
+        if len(self.entries) > self.max_entries:
+            del self.entries[self.max_entries :]
+
+    def save(self, path: Path | None = None) -> None:
+        target = path or DEFAULT_HISTORY_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = [
+            {
+                "entry_id": e.entry_id,
+                "raw_text": e.raw_text,
+                "created_at": e.created_at,
+                "collapsed": e.collapsed,
+            }
+            for e in self.entries[: self.max_entries]
+        ]
+        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def load(self, path: Path | None = None) -> None:
+        target = path or DEFAULT_HISTORY_PATH
+        if not target.exists():
+            return
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                return
+            loaded: list[HistoryEntry] = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                text = item.get("raw_text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                loaded.append(
+                    HistoryEntry(
+                        raw_text=text,
+                        entry_id=str(item.get("entry_id") or uuid.uuid4().hex[:10]),
+                        created_at=str(item.get("created_at") or ""),
+                        collapsed=bool(item.get("collapsed", False)),
+                    )
+                )
+            self.entries = loaded[: self.max_entries]
+        except Exception:
+            pass
