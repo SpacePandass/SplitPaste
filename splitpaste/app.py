@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from splitpaste.config import AppConfig, load_config, save_config
+from splitpaste.background import BackgroundWidget
 from splitpaste.history import ClipboardHistory, HistoryEntry
 from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
@@ -185,7 +186,7 @@ class SplitPasteWindow(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        self.root_container = QWidget(self)
+        self.root_container = BackgroundWidget(self)
         self.root_container.setObjectName("RootContainer")
         outer.addWidget(self.root_container)
 
@@ -396,8 +397,10 @@ class SplitPasteWindow(QWidget):
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
-            self.setStyleSheet(get_stylesheet(self._config.theme))
-            colors = palette(self._config.theme)
+            appearance = self._config.appearance_for('main')
+            self.root_container.set_appearance(appearance if self._config.theme == 'custom' else None)
+            self.setStyleSheet(get_stylesheet(self._config.theme, appearance))
+            colors = palette(self._config.theme, appearance)
             for name, button in self._toolbar.items():
                 button.setIcon(glyph(name, colors["muted"], colors["done" if name == "listen" else "active"]))
             self._card_icons = {
@@ -406,7 +409,7 @@ class SplitPasteWindow(QWidget):
                 "next": glyph("paste", colors["active"]),
                 "pending": glyph("pending", colors["queued"]),
             }
-            self.next_btn.setIcon(glyph("paste", colors["ink"] if "action" in colors else colors["on"]))
+            self.next_btn.setIcon(glyph("paste", colors["on"]))
             self.read_btn.setIcon(glyph("read", colors["muted"]))
             self.setWindowOpacity(self._config.opacity)
             self.auto_btn.setChecked(self._config.auto_listen)
@@ -508,6 +511,7 @@ class SplitPasteWindow(QWidget):
 
         self._queue.cancel()
         dialog = SettingsDialog(self._config, parent=None)
+        dialog.main_preview.set_target_size(self.size())
         dialog.setWindowIcon(self.windowIcon())
         self._settings_dialog = dialog
         if dialog.exec() == QDialog.DialogCode.Accepted:

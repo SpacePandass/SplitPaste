@@ -2,6 +2,8 @@
 
 from string import Template
 
+from splitpaste.appearance import Appearance, relative_luminance
+
 _LIGHT = dict(
     canvas="#F5F6FA", panel="#FFFFFF", ink="#20243A", muted="#586176", edge="#DDE1ED",
     hover="#EBEDF6", accent="#5545D9", strong="#4334B9", pressed="#332598", on="#FFFFFF",
@@ -16,33 +18,47 @@ _DARK = dict(
 )
 
 
-# Adapted from Helangel's Azur JetBrains palettes. Keep the warm text and
-# selection colors, using the source's aqua and yellow for paste states.
-_AZUR = dict(
-    canvas="#202124", panel="#232429", ink="#ebdbb2", muted="#b7a88b", edge="#393b4e",
-    hover="#333541", accent="#ebdbb2", strong="#fabd2f", pressed="#83a598", on="#191b1f",
-    tint="#333541", outline="#83a598", active="#ebdbb2", done="#8ec07c", mint="#23332b",
-    danger="#fb4934", rose="#260000", scroll="#657073", queued="#fabd2f", waiting="#413421",
-    field="#191b1f", selected="#26282d", action="#232120", underline="#ebdbb2",
-)
-_AZUR_BLUE = dict(
-    _AZUR, canvas="#1e2b32", panel="#222d35", edge="#384956", hover="#33434f",
-    on="#172126", tint="#33434f", done="#a2c699", mint="#203b35", danger="#dc686b",
-    field="#172126", selected="#2a363e", action="#1b262d", underline="#a9dc76",
-)
-
 THEMES = {
     "light": ("白色主题 (Light)", _LIGHT),
     "dark": ("深色主题 (Dark)", _DARK),
-    "azur": ("Azur", _AZUR),
-    "azur_blue": ("Azur Blue", _AZUR_BLUE),
-    "islands_azur": ("[Islands] Azur", dict(_AZUR, canvas="#26282d", action="#26282d")),
-    "islands_azur_blue": ("[Islands] Azur Blue", dict(_AZUR_BLUE, canvas="#2a363e")),
 }
 
 
-def palette(theme: str) -> dict[str, str]:
-    return THEMES.get(theme, THEMES["light"])[1]
+def contrast_ratio(first: str, second: str) -> float:
+    dark, light = sorted((relative_luminance(first), relative_luminance(second)))
+    return (light + .05) / (dark + .05)
+
+
+def readable_text(preferred: str, *backgrounds: str) -> str:
+    def minimum_contrast(color):
+        return min(contrast_ratio(color, background) for background in backgrounds)
+
+    if minimum_contrast(preferred) >= 4.5:
+        return preferred
+    return max(('#000000', '#FFFFFF'), key=minimum_contrast)
+
+
+def palette(theme: str, appearance=None) -> dict[str, str]:
+    if theme != 'custom':
+        return THEMES.get(theme, THEMES['light'])[1]
+    appearance = Appearance.from_value(appearance)
+    colors = dict(_DARK if appearance.dark_base else _LIGHT)
+    if appearance.dark_base:
+        colors.update(edge='#727A96', outline='#B2A7FC')
+    else:
+        colors.update(edge='#9098AE', outline='#6957DE')
+    backgrounds = {
+        'ink': ('panel', 'canvas', 'hover'),
+        'muted': ('panel', 'canvas', 'hover'),
+        'active': ('tint', 'panel'),
+        'done': ('mint',),
+        'queued': ('waiting',),
+        'danger': ('rose',),
+        'on': ('accent', 'strong', 'pressed'),
+    }
+    for role, surfaces in backgrounds.items():
+        colors[role] = readable_text(appearance.font_color, *(colors[surface] for surface in surfaces))
+    return colors
 
 
 _QSS = Template("""
@@ -86,6 +102,7 @@ QPushButton#PrimaryActionBtn {
 QPushButton#PrimaryActionBtn:hover { background: $strong; }
 QPushButton#PrimaryActionBtn:pressed { background: $pressed; }
 QScrollArea#ItemsScroll, QWidget#ItemsContainer { background: transparent; border: none; }
+QScrollArea#CustomAppearanceScroll, QWidget#CustomAppearancePage { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 5px; margin: 2px 0px; }
 QScrollBar::handle:vertical { background: $scroll; border-radius: 2px; min-height: 24px; }
 QScrollBar::handle:vertical:hover { background: $muted; }
@@ -138,30 +155,53 @@ QSlider::handle:horizontal { background: $accent; width: 14px; margin: -5px 0; b
 """)
 
 
-_AZUR_RULES = """
-QPushButton#PrimaryActionBtn {
-    background: $action; color: $ink; border: 1px solid $outline; padding: 6px 9px;
+_CUSTOM_QSS = Template("""
+QWidget#RootContainer, QDialog#SettingsDialog { background: transparent; }
+QLabel#SectionLabel, QLabel#StatusBar, QLabel#EmptyHint, QTabBar::tab {
+    background: $panel; color: $ink; border-radius: 5px;
 }
-QPushButton#PrimaryActionBtn:hover { background: $hover; border-color: $ink; }
-QPushButton#PrimaryActionBtn:pressed { background: $field; }
-QPushButton#ItemCard { background: $field; }
-QPushButton#ItemCard[state="next"] { background: $selected; border-color: $outline; }
-QTabBar::tab:selected { border-color: $underline; }
-"""
-_ISLAND_RULES = """
-QFrame#HeaderBar { background: $canvas; border-color: transparent; }
-QFrame#HistoryGroup, QTabWidget::pane {
-    background: $panel; border: 1px solid transparent; border-radius: 15px;
-}
-QPushButton#ItemCard { border-radius: 10px; }
-"""
+QLabel#SectionLabel { padding: 4px 2px; }
+QLabel#StatusBar { padding: 3px 5px; }
+QTabBar::tab:selected { background: $tint; color: $active; }
+QPushButton#ItemCard { border-color: $edge; }
+QPushButton#ItemCard[state="pasted"] { border-color: $done_border; }
+QPushButton#ItemCard[state="pending"] { border-color: $queued_border; }
+QPushButton#ItemCard[state="next"], QPushButton#ItemCard:hover { border-color: $outline; }
+QPushButton#ItemCard[state="pasted"]:pressed, QPushButton#ItemCard[state="pending"]:pressed,
+QPushButton#ItemCard[state="next"]:pressed { background: $hover; color: $ink; }
+QPushButton#SecondaryActionBtn:disabled { background: $canvas; color: $muted; border: 1px dashed $edge; }
+""")
 
 
-def get_stylesheet(theme: str) -> str:
-    colors = palette(theme)
+def get_stylesheet(theme: str, appearance=None) -> str:
+    colors = palette(theme, appearance)
     rules = _QSS.substitute(colors)
-    if "action" in colors:
-        rules += Template(_AZUR_RULES).substitute(colors)
-    if theme.startswith("islands_"):
-        rules += Template(_ISLAND_RULES).substitute(colors)
+    if theme == 'custom':
+        base = _DARK if Appearance.from_value(appearance).dark_base else _LIGHT
+        rules += _CUSTOM_QSS.substitute(colors, done_border=base['done'], queued_border=base['queued'])
     return rules
+
+
+_CROP_QSS = Template("""
+QDialog#BackgroundCropDialog { background: $canvas; }
+QDialog#BackgroundCropDialog QLabel { color: $ink; }
+QDialog#BackgroundCropDialog QDoubleSpinBox {
+    background: $panel; color: $ink; border: 1px solid $edge; border-radius: 6px;
+    padding: 4px 6px; min-height: 22px; min-width: 80px;
+    selection-background-color: $tint; selection-color: $active;
+}
+QDialog#BackgroundCropDialog QDoubleSpinBox:focus { border-color: $outline; }
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-button,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-button {
+    width: 18px; border: none; background: $hover;
+}
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-button:hover,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-button:hover { background: $tint; }
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-arrow,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-arrow { image: none; }
+""")
+
+
+def crop_stylesheet(appearance) -> str:
+    colors = palette('custom', appearance)
+    return _QSS.substitute(colors) + _CROP_QSS.substitute(colors)

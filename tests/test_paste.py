@@ -249,9 +249,10 @@ def test_windows_icon_sizes_match_qt(qt):
         assert sorted(size.width() for size in icon.availableSizes()) == list(SIZES)
         assert not icon.pixmap(16, 16).isNull()
 
-@pytest.mark.parametrize("key", ["azur", "azur_blue", "islands_azur", "islands_azur_blue"])
-def test_azur_settings_roundtrip(qt, key, tmp_path):
+@pytest.mark.parametrize("key", ["light", "dark"])
+def test_default_theme_settings_roundtrip(qt, key, tmp_path):
     dialog = app.SettingsDialog(AppConfig())
+    assert [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())] == ["light", "dark", "custom"]
     dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(key))
     assert dialog.styleSheet() == app.get_stylesheet(key)
     dialog._on_save()

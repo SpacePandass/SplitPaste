@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSlider,
+    QScrollArea,
     QSpinBox,
     QStyle,
     QStyleOptionButton,
@@ -27,7 +30,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from splitpaste.config import AppConfig
+from splitpaste.config import AppConfig, get_app_data_dir
+from splitpaste.appearance import Appearance
+from splitpaste.appearance_editor import AppearanceEditor, AppearancePreview
+from splitpaste.background import BackgroundRenderer, import_background
 from splitpaste.icons import glyph
 from splitpaste.styles import THEMES, get_stylesheet, palette
 from splitpaste.win_input import parse_hotkey
@@ -77,12 +83,23 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._initial_config = replace(config)
         self._result_config = replace(config)
+        self._main_appearance = Appearance.from_value(config.main_appearance)
+        self._settings_appearance = Appearance.from_value(config.settings_appearance)
+        self._editing_target = 'main'
+        self._custom_loading = False
+        self._independent_initialized = config.custom_independent_initialized or not config.custom_shared
+        self._background_renderer = BackgroundRenderer()
+        self._paint_appearance = None
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(70)
+        self._preview_timer.timeout.connect(self._refresh_custom_previews)
 
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.setMinimumWidth(470)
-        self.resize(486, 430)
+        self.setMinimumWidth(620)
+        self.resize(820, 580)
 
         self._build_ui()
         self._load_values(self._initial_config)
@@ -105,6 +122,7 @@ class SettingsDialog(QDialog):
         self.theme_combo = ThemeComboBox()
         for key, (label, _) in THEMES.items():
             self.theme_combo.addItem(label, key)
+        self.theme_combo.addItem('自定义', 'custom')
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview)
         form_general.addRow("界面主题：", self.theme_combo)
 
@@ -225,6 +243,8 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(tab_paste, "粘贴与快捷键")
 
         # --- Footer buttons ---
+        self._build_custom_tab()
+
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
@@ -246,6 +266,122 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(save_btn)
 
         root.addLayout(btn_row)
+
+    def _build_custom_tab(self):
+        scroll = QScrollArea()
+        scroll.setObjectName('CustomAppearanceScroll')
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        page = QWidget()
+        page.setObjectName('CustomAppearancePage')
+        layout = QVBoxLayout(page)
+        self.chk_custom_shared = ThemeCheckBox('统一外观（主悬浮窗与设置窗口共用）')
+        self.chk_custom_shared.setChecked(True)
+        layout.addWidget(self.chk_custom_shared)
+        target_row = QHBoxLayout()
+        target_row.addWidget(QLabel('当前编辑'))
+        self.custom_target = ThemeComboBox()
+        self.custom_target.addItem('主悬浮窗 / 统一外观', 'main')
+        self.custom_target.addItem('设置窗口', 'settings')
+        self.custom_target.setEnabled(False)
+        target_row.addWidget(self.custom_target, 1)
+        enable = QPushButton('启用自定义')
+        enable.setObjectName('PrimaryActionBtn')
+        enable.clicked.connect(lambda: self.theme_combo.setCurrentIndex(self.theme_combo.findData('custom')))
+        target_row.addWidget(enable)
+        layout.addLayout(target_row)
+        body = QHBoxLayout()
+        self.appearance_editor = AppearanceEditor()
+        body.addWidget(self.appearance_editor, 1)
+        preview_column = QVBoxLayout()
+        preview_row = QHBoxLayout()
+        self.main_preview = AppearancePreview('main')
+        self.settings_preview = AppearancePreview('settings')
+        self.main_preview.setFixedSize(150, 225)
+        self.settings_preview.setFixedSize(190, 170)
+        self.main_preview.set_target_size(QSize(self._initial_config.window_width, self._initial_config.window_height))
+        self.settings_preview.set_target_size(self.size())
+        for label, preview in (('主悬浮窗预览', self.main_preview), ('设置窗口预览', self.settings_preview)):
+            column = QVBoxLayout()
+            column.addWidget(QLabel(label))
+            column.addWidget(preview, 0, Qt.AlignmentFlag.AlignTop)
+            column.addStretch()
+            preview_row.addLayout(column)
+        preview_column.addLayout(preview_row)
+        hint = QLabel('默认统一。关闭统一后可切换窗口分别调整。\n预览不会写入配置，点击“保存并应用”后生效。')
+        hint.setWordWrap(True)
+        preview_column.addWidget(hint)
+        preview_column.addStretch()
+        body.addLayout(preview_column)
+        layout.addLayout(body)
+        layout.addStretch()
+        scroll.setWidget(page)
+        page.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
+        self.tabs.addTab(scroll, '自定义外观')
+        self.appearance_editor.changed.connect(self._on_appearance_changed)
+        self.custom_target.currentIndexChanged.connect(self._on_custom_target_changed)
+        self.chk_custom_shared.toggled.connect(self._on_custom_shared_changed)
+
+    def _store_editor(self):
+        if not hasattr(self, 'appearance_editor'):
+            return
+        value = self.appearance_editor.appearance()
+        if self._editing_target == 'main':
+            self._main_appearance = value
+        else:
+            self._settings_appearance = value
+
+    def _on_appearance_changed(self, value):
+        if self._custom_loading:
+            return
+        self._store_editor()
+        self._preview_timer.start()
+
+    def _on_custom_target_changed(self):
+        if self._custom_loading:
+            return
+        self._store_editor()
+        self._editing_target = self.custom_target.currentData()
+        value = self._main_appearance if self._editing_target == 'main' else self._settings_appearance
+        self.appearance_editor.set_appearance(value)
+        self._refresh_custom_previews()
+
+    def _on_custom_shared_changed(self, checked):
+        if self._custom_loading:
+            return
+        self._store_editor()
+        if not checked and not self._independent_initialized:
+            self._settings_appearance = replace(self._main_appearance)
+            self._independent_initialized = True
+        self.custom_target.setEnabled(not checked)
+        self._custom_loading = True
+        if checked:
+            self.custom_target.setCurrentIndex(0)
+        self._editing_target = self.custom_target.currentData()
+        value = self._main_appearance if self._editing_target == 'main' else self._settings_appearance
+        self.appearance_editor.set_appearance(value)
+        self._custom_loading = False
+        self._refresh_custom_previews()
+
+    def _refresh_custom_previews(self):
+        if not hasattr(self, 'main_preview'):
+            return
+        self.main_preview.set_appearance(self._main_appearance)
+        value = self._main_appearance if self.chk_custom_shared.isChecked() else self._settings_appearance
+        self.settings_preview.set_appearance(value)
+        self._on_theme_preview()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._paint_appearance is not None:
+            painter = QPainter(self)
+            self._background_renderer.paint(painter, QRectF(self.rect()), self._paint_appearance)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'settings_preview'):
+            self.settings_preview.set_target_size(self.size())
 
     def _load_values(self, cfg: AppConfig) -> None:
         theme_idx = self.theme_combo.findData(cfg.theme)
@@ -279,17 +415,31 @@ class SettingsDialog(QDialog):
         self.hotkey_next_edit.setText(cfg.hotkey_paste_next)
         self.hotkey_split_edit.setText(cfg.hotkey_split_clip)
         self._on_toggle_hotkeys_enabled(cfg.enable_hotkeys)
+        self._custom_loading = True
+        self._main_appearance = Appearance.from_value(cfg.main_appearance)
+        self._settings_appearance = Appearance.from_value(cfg.settings_appearance)
+        self._independent_initialized = cfg.custom_independent_initialized or not cfg.custom_shared
+        self.chk_custom_shared.setChecked(cfg.custom_shared)
+        self.custom_target.setEnabled(not cfg.custom_shared)
+        self.custom_target.setCurrentIndex(0)
+        self._editing_target = 'main'
+        self.appearance_editor.set_appearance(self._main_appearance)
+        self._custom_loading = False
+        self._refresh_custom_previews()
 
     def _update_opacity_label(self, value: int) -> None:
         self.opacity_label.setText(f"{value}%")
 
     def _on_theme_preview(self) -> None:
         theme = str(self.theme_combo.currentData() or "light")
-        colors = palette(theme)
+        appearance = self._main_appearance if not hasattr(self, 'chk_custom_shared') or self.chk_custom_shared.isChecked() else self._settings_appearance
+        self._paint_appearance = appearance if theme == 'custom' else None
+        colors = palette(theme, appearance)
         self.tick = glyph("check", colors["on"])
         self.down = glyph("down", colors["muted"])
         self.up = glyph("up", colors["muted"])
-        self.setStyleSheet(get_stylesheet(theme))
+        self.setStyleSheet(get_stylesheet(theme, appearance))
+        self.update()
 
     def _on_toggle_hotkeys_enabled(self, enabled: bool) -> None:
         self.hotkey_next_edit.setEnabled(enabled)
@@ -318,8 +468,24 @@ class SettingsDialog(QDialog):
                 self.tabs.setCurrentIndex(2)
                 return
 
+        self._store_editor()
+        main = self._main_appearance
+        settings = self._settings_appearance
+        try:
+            directory = get_app_data_dir() / 'backgrounds'
+            if main.image_path and Path(main.image_path).is_file():
+                main = replace(main, image_path=import_background(main.image_path, directory))
+            if settings.image_path and Path(settings.image_path).is_file():
+                settings = replace(settings, image_path=import_background(settings.image_path, directory))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            return
         self._result_config = AppConfig(
             theme=str(self.theme_combo.currentData() or "light"),
+            custom_shared=self.chk_custom_shared.isChecked(),
+            custom_independent_initialized=self._independent_initialized,
+            main_appearance=main,
+            settings_appearance=settings,
             opacity=self.opacity_slider.value() / 100.0,
             always_on_top=self.chk_always_on_top.isChecked(),
             remember_position=self.chk_remember_pos.isChecked(),
