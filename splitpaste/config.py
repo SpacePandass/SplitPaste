@@ -3,50 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-import sys
-from tempfile import NamedTemporaryFile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from splitpaste.splitter import SplitOptions
-from splitpaste.styles import THEMES
-
-
-def get_app_data_dir() -> Path:
-    """Return a writable directory for settings.json and history.json.
-
-    In frozen (.exe) mode, prefers the executable's directory (portable mode)
-    and falls back to %APPDATA%\\SplitPaste if that folder is read-only.
-    """
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        try:
-            probe = exe_dir / ".splitpaste_write_test"
-            probe.write_text("", encoding="utf-8")
-            probe.unlink(missing_ok=True)
-            return exe_dir
-        except OSError:
-            appdata = os.environ.get("APPDATA")
-            base = Path(appdata) if appdata else Path.home()
-            return base / "SplitPaste"
-    return Path(__file__).resolve().parent.parent
-
-
-DEFAULT_CONFIG_PATH = get_app_data_dir() / "settings.json"
-
-
-def write_json(target: Path, payload: object) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    stream = NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf-8", delete=False)
-    temp = Path(stream.name)
-    try:
-        with stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-        temp.replace(target)
-    except Exception:
-        temp.unlink(missing_ok=True)
-        raise
+from splitpaste.splitter import DEFAULT_TEXT_LIMIT, SplitOptions
+from splitpaste.storage import get_app_data_dir, write_json
+from splitpaste.themes import THEMES
 
 
 @dataclass
@@ -70,7 +32,8 @@ class AppConfig:
     split_space: bool = False
     split_tab: bool = False
     split_newline: bool = True
-    custom_delimiters: str = ""
+    custom_delimiters: str | dict[str, bool] = ""
+    text_limit: int = DEFAULT_TEXT_LIMIT
     custom_enabled: bool = True
     custom_literal: bool = False
     strip_items: bool = True
@@ -90,6 +53,14 @@ class AppConfig:
     hotkey_paste_next: str = "Ctrl+Alt+V"
     hotkey_split_clip: str = "Ctrl+Alt+S"
 
+    def delimiter_states(self) -> dict[str, bool]:
+        values = self.custom_delimiters
+        if isinstance(values, dict):
+            return {key: enabled is True for key, enabled in values.items() if isinstance(key, str) and key}
+        if isinstance(values, str) and values:
+            return dict.fromkeys([values] if self.custom_literal else values, self.custom_enabled)
+        return {}
+
     def to_split_options(self) -> SplitOptions:
         return SplitOptions(
             comma=self.split_comma,
@@ -97,8 +68,8 @@ class AppConfig:
             space=self.split_space,
             tab=self.split_tab,
             newline=self.split_newline,
-            custom_delimiters=self.custom_delimiters if self.custom_enabled else "",
-            custom_literal=self.custom_literal,
+            custom_delimiters=tuple(k for k, enabled in self.delimiter_states().items() if enabled),
+            text_limit=self.text_limit,
             strip_items=self.strip_items,
             ignore_empty=self.ignore_empty,
         )
@@ -129,7 +100,8 @@ class AppConfig:
             split_space=bool(self.split_space),
             split_tab=bool(self.split_tab),
             split_newline=bool(self.split_newline),
-            custom_delimiters=str(self.custom_delimiters),
+            custom_delimiters=self.custom_delimiters if isinstance(self.custom_delimiters, str) else self.delimiter_states(),
+            text_limit=max(1, min(1_000_000, int(self.text_limit))),
             custom_enabled=bool(self.custom_enabled),
             custom_literal=bool(self.custom_literal),
             strip_items=bool(self.strip_items),
@@ -147,9 +119,9 @@ class AppConfig:
         )
 
 
-def load_config(path: Path | None = None) -> AppConfig:
+def load_config(path: Path | None = None, *, notices: list[str] | None = None) -> AppConfig:
     """Load settings from JSON file, falling back to defaults on error."""
-    target = path or DEFAULT_CONFIG_PATH
+    target = path or get_app_data_dir() / "settings.json"
     if not target.exists():
         return AppConfig()
     try:
@@ -159,13 +131,16 @@ def load_config(path: Path | None = None) -> AppConfig:
         valid_names = {f.name for f in fields(AppConfig)}
         filtered = {k: v for k, v in raw.items() if k in valid_names}
         filtered.setdefault("split_tab", filtered.get("split_space", False))
-        return AppConfig(**filtered).sanitized()
+        config = AppConfig(**filtered).sanitized()
+        if notices is not None and raw.get("theme", "light") != config.theme:
+            notices.append("原主题缺失或损坏，已切换到白色主题")
+        return config
     except Exception:
         return AppConfig()
 
 
 def save_config(config: AppConfig, path: Path | None = None) -> None:
     """Persist settings to JSON file."""
-    target = path or DEFAULT_CONFIG_PATH
+    target = path or get_app_data_dir() / "settings.json"
     clean = config.sanitized()
     write_json(target, asdict(clean))

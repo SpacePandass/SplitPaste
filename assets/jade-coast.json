@@ -1,0 +1,27 @@
+{
+  "id": "jade_coast",
+  "name": "青岸",
+  "variant": "islands",
+  "palette": {
+    "canvas": "#EDF4F3",
+    "panel": "#FFFFFF",
+    "ink": "#153437",
+    "muted": "#4E696C",
+    "edge": "#CCDEDC",
+    "hover": "#DFEFEC",
+    "accent": "#006E67",
+    "strong": "#005D58",
+    "pressed": "#004945",
+    "on": "#FFFFFF",
+    "tint": "#D8F1EB",
+    "outline": "#56A99B",
+    "active": "#005E58",
+    "done": "#27643E",
+    "mint": "#DEF3E5",
+    "danger": "#B53249",
+    "rose": "#FCE3E9",
+    "scroll": "#A7C6C2",
+    "queued": "#845418",
+    "waiting": "#FFF1D7"
+  }
+}

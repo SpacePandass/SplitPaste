@@ -29,6 +29,8 @@ $BuildArgs = @(
     "--onefile",
     "--name", "SplitPaste",
     "--version-file", (Join-Path $PSScriptRoot "assets\version.txt"),
+    "--add-data", "$(Join-Path $PSScriptRoot 'README.md');.",
+    "--add-data", "$(Join-Path $PSScriptRoot 'assets\jade-coast.json');assets",
     "--collect-submodules", "winrt",
     "--exclude-module", "PySide6.QtQml",
     "--exclude-module", "PySide6.QtQuick",

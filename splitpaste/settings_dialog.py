@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QTextBrowser,
     QMessageBox,
     QPushButton,
     QSlider,
@@ -29,7 +34,9 @@ from PySide6.QtWidgets import (
 
 from splitpaste.config import AppConfig
 from splitpaste.icons import glyph
-from splitpaste.styles import THEMES, get_stylesheet, palette
+from splitpaste.storage import get_app_data_dir
+from splitpaste.styles import get_stylesheet
+from splitpaste.themes import THEMES, import_theme, palette, reload_themes
 from splitpaste.win_input import parse_hotkey
 
 
@@ -82,7 +89,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("SplitPaste 设置")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setMinimumWidth(470)
-        self.resize(486, 430)
+        self.resize(530, 556)
 
         self._build_ui()
         self._load_values(self._initial_config)
@@ -103,10 +110,23 @@ class SettingsDialog(QDialog):
         form_general.setSpacing(10)
 
         self.theme_combo = ThemeComboBox()
-        for key, (label, _) in THEMES.items():
-            self.theme_combo.addItem(label, key)
+        self.theme_notice = QLabel()
+        self.theme_notice.setTextFormat(Qt.PlainText)
+        self.theme_notice.setWordWrap(True)
+        self._populate_themes(self._initial_config.theme, reload_themes())
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview)
-        form_general.addRow("界面主题：", self.theme_combo)
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(self.theme_combo, 1)
+        import_btn = QPushButton("导入主题…")
+        import_btn.setObjectName("SecondaryActionBtn")
+        import_btn.clicked.connect(self._show_theme_import)
+        theme_row.addWidget(import_btn)
+        folder_btn = QPushButton("打开主题文件夹")
+        folder_btn.setObjectName("SecondaryActionBtn")
+        folder_btn.clicked.connect(self._open_theme_folder)
+        theme_row.addWidget(folder_btn)
+        form_general.addRow("界面主题：", theme_row)
+        form_general.addRow("", self.theme_notice)
 
         opacity_row = QHBoxLayout()
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
@@ -149,15 +169,32 @@ class SettingsDialog(QDialog):
         form_split.addRow("默认分隔符：", delim_box)
 
         self.custom_delim_edit = QLineEdit()
-        self.custom_delim_edit.setPlaceholderText("逐字符可填 |、/，完整匹配可填 || 或 -->")
-        form_split.addRow("自定义分隔符：", self.custom_delim_edit)
-        self.chk_custom = ThemeCheckBox("启用自定义分隔符")
-        self.chk_literal = ThemeCheckBox("按完整字符串匹配（默认逐字符）")
-        custom_options = QHBoxLayout()
-        custom_options.addWidget(self.chk_custom)
-        custom_options.addWidget(self.chk_literal)
-        form_split.addRow("", custom_options)
-        self.custom_delim_edit.textEdited.connect(lambda _: self.chk_custom.setChecked(True))
+        self.custom_delim_edit.setPlaceholderText("输入一个分隔符，例如 || 或 -->")
+        self.custom_delim_edit.returnPressed.connect(self._add_delimiters)
+        edit_row = QHBoxLayout()
+        edit_row.addWidget(self.custom_delim_edit, 1)
+        add_btn = QPushButton("添加")
+        remove_btn = QPushButton("删除选中")
+        for button in (add_btn, remove_btn):
+            button.setObjectName("SecondaryActionBtn")
+            button.setAutoDefault(False)
+            edit_row.addWidget(button)
+        add_btn.clicked.connect(self._add_delimiters)
+        remove_btn.clicked.connect(self._remove_delimiter)
+        form_split.addRow("自定义分隔符：", edit_row)
+        self.chk_literal = ThemeCheckBox("完整匹配（取消勾选可逐字符批量添加）")
+        form_split.addRow("", self.chk_literal)
+        self.delimiter_list = QListWidget()
+        self.delimiter_list.setFixedHeight(78)
+        self.delimiter_list.setToolTip("勾选启用，取消勾选停用。选中某一行可删除。")
+        form_split.addRow("已配置：", self.delimiter_list)
+
+        self.text_limit_spin = ThemeSpinBox()
+        self.text_limit_spin.setRange(1, 1_000_000)
+        self.text_limit_spin.setSingleStep(1000)
+        self.text_limit_spin.setSuffix(" 字符")
+        self.text_limit_spin.setToolTip("超过上限或拆分超过 300 项时，保留原文为一条，点击整段粘贴")
+        form_split.addRow("拆分字数上限：", self.text_limit_spin)
 
         self.chk_strip = ThemeCheckBox("自动去除每条文本首尾空格")
         form_split.addRow("", self.chk_strip)
@@ -253,6 +290,9 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(save_btn)
 
         root.addLayout(btn_row)
+        # Enter in the delimiter editor adds a rule without submitting the dialog.
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
 
     def _load_values(self, cfg: AppConfig) -> None:
         theme_idx = self.theme_combo.findData(cfg.theme)
@@ -270,9 +310,12 @@ class SettingsDialog(QDialog):
         self.chk_tab.setChecked(cfg.split_tab)
         self.chk_import.setChecked(cfg.import_system_history)
         self.chk_newline.setChecked(cfg.split_newline)
-        self.custom_delim_edit.setText(cfg.custom_delimiters)
-        self.chk_custom.setChecked(cfg.custom_enabled)
-        self.chk_literal.setChecked(cfg.custom_literal)
+        self.custom_delim_edit.clear()
+        self.chk_literal.setChecked(True)
+        self.delimiter_list.clear()
+        for token, enabled in cfg.delimiter_states().items():
+            self._append_delimiter(token, enabled)
+        self.text_limit_spin.setValue(cfg.text_limit)
         self.chk_strip.setChecked(cfg.strip_items)
         self.chk_ignore_empty.setChecked(cfg.ignore_empty)
         self.chk_auto_listen.setChecked(cfg.auto_listen)
@@ -291,6 +334,104 @@ class SettingsDialog(QDialog):
 
     def _update_opacity_label(self, value: int) -> None:
         self.opacity_label.setText(f"{value}%")
+
+    def _append_delimiter(self, token: str, enabled: bool) -> None:
+        item = QListWidgetItem(token.replace(" ", "␣"), self.delimiter_list)
+        item.setData(Qt.UserRole, token)
+        item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+
+    def _delimiter_states(self) -> dict[str, bool]:
+        items = (self.delimiter_list.item(i) for i in range(self.delimiter_list.count()))
+        return {item.data(Qt.UserRole): item.checkState() == Qt.Checked for item in items}
+
+    def _add_delimiters(self) -> None:
+        value = self.custom_delim_edit.text()
+        if not value:
+            return
+        current = self._delimiter_states()
+        for token in ([value] if self.chk_literal.isChecked() else dict.fromkeys(value)):
+            if token not in current:
+                self._append_delimiter(token, True)
+        self.custom_delim_edit.clear()
+        self.delimiter_list.setCurrentRow(self.delimiter_list.count() - 1)
+
+    def _remove_delimiter(self) -> None:
+        row = self.delimiter_list.currentRow()
+        if row >= 0:
+            self.delimiter_list.takeItem(row)
+
+    def _open_theme_folder(self) -> None:
+        folder = get_app_data_dir() / "themes"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        except OSError:
+            pass
+        QMessageBox.warning(self, "无法打开主题文件夹", str(folder))
+
+    def _show_theme_import(self) -> None:
+        dialog = QDialog(self)
+        dialog.setObjectName("SettingsDialog")
+        dialog.setWindowTitle("导入主题 · 开发指南")
+        dialog.resize(590, 520)
+        layout = QVBoxLayout(dialog)
+        guide = QTextBrowser()
+        root = Path(__file__).resolve().parents[1]
+        try:
+            readme = (root / "README.md").read_text(encoding="utf-8")
+            section = readme.split("## 自定义主题开发\n", 1)[1].split("\n## ", 1)[0]
+            guide.setMarkdown(section)
+        except (OSError, IndexError, UnicodeError):
+            guide.setPlainText("请参考 README.md 的自定义主题开发章节。")
+        layout.addWidget(guide)
+        actions = QHBoxLayout()
+        example = QPushButton("另存示例…")
+        example.setObjectName("SecondaryActionBtn")
+        example.clicked.connect(lambda: self._save_example(root / "assets" / "jade-coast.json"))
+        actions.addWidget(example)
+        actions.addStretch()
+        choose = QPushButton("选择 JSON 文件…")
+        choose.setObjectName("PrimaryActionBtn")
+        choose.clicked.connect(dialog.accept)
+        actions.addWidget(choose)
+        layout.addLayout(actions)
+        if dialog.exec() == QDialog.Accepted:
+            self._import_theme()
+        dialog.deleteLater()
+
+    def _save_example(self, source: Path) -> None:
+        filename, _ = QFileDialog.getSaveFileName(self, "另存示例", source.name, "JSON (*.json)")
+        if filename:
+            try:
+                Path(filename).write_bytes(source.read_bytes())
+            except OSError as exc:
+                QMessageBox.warning(self, "保存失败", str(exc))
+
+    def _populate_themes(self, selected: str, errors: list[str]) -> None:
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.clear()
+        for key, (label, _) in THEMES.items():
+            self.theme_combo.addItem(label, key)
+        if selected not in THEMES:
+            errors.insert(0, "原主题不可用，已回退到白色主题")
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(selected)))
+        self.theme_combo.blockSignals(False)
+        self.theme_notice.setText(errors[0] if errors else "")
+        self.theme_notice.setToolTip("\n".join(errors))
+        self.theme_notice.setVisible(bool(errors))
+
+    def _import_theme(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(self, "导入主题", "", "主题文件 (*.json)")
+        if not filename:
+            return
+        try:
+            key = import_theme(Path(filename))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "主题导入失败", str(exc))
+            return
+        self._populate_themes(key, [])
+        self._on_theme_preview()
 
     def _on_theme_preview(self) -> None:
         theme = str(self.theme_combo.currentData() or "light")
@@ -327,6 +468,7 @@ class SettingsDialog(QDialog):
                 self.tabs.setCurrentIndex(2)
                 return
 
+        self._add_delimiters()
         self._result_config = AppConfig(
             theme=str(self.theme_combo.currentData() or "light"),
             opacity=self.opacity_slider.value() / 100.0,
@@ -343,9 +485,8 @@ class SettingsDialog(QDialog):
             split_tab=self.chk_tab.isChecked(),
             import_system_history=self.chk_import.isChecked(),
             split_newline=self.chk_newline.isChecked(),
-            custom_delimiters=self.custom_delim_edit.text(),
-            custom_enabled=self.chk_custom.isChecked(),
-            custom_literal=self.chk_literal.isChecked(),
+            custom_delimiters=self._delimiter_states(),
+            text_limit=self.text_limit_spin.value(),
             strip_items=self.chk_strip.isChecked(),
             ignore_empty=self.chk_ignore_empty.isChecked(),
             auto_listen=self.chk_auto_listen.isChecked(),

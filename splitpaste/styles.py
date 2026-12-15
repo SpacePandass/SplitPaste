@@ -2,48 +2,7 @@
 
 from string import Template
 
-_LIGHT = dict(
-    canvas="#F5F6FA", panel="#FFFFFF", ink="#20243A", muted="#586176", edge="#DDE1ED",
-    hover="#EBEDF6", accent="#5545D9", strong="#4334B9", pressed="#332598", on="#FFFFFF",
-    tint="#EEEBFF", outline="#9388F4", active="#4736BC", done="#08745D", mint="#DDF7F0",
-    danger="#BC344B", rose="#FFE6EB", scroll="#B8BED1", queued="#92500A", waiting="#FFF2D6",
-)
-_DARK = dict(
-    canvas="#141622", panel="#1F2232", ink="#F2F3FC", muted="#ACB3CA", edge="#353A51",
-    hover="#2A2E44", accent="#ABA1FF", strong="#BEB6FF", pressed="#9184FA", on="#171432",
-    tint="#332E59", outline="#8376DE", active="#C8C0FF", done="#6CE4C1", mint="#183D39",
-    danger="#FF9CAD", rose="#482736", scroll="#545B79", queued="#FFD185", waiting="#45351E",
-)
-
-
-# Adapted from Helangel's Azur JetBrains palettes. Keep the warm text and
-# selection colors, using the source's aqua and yellow for paste states.
-_AZUR = dict(
-    canvas="#202124", panel="#232429", ink="#ebdbb2", muted="#b7a88b", edge="#393b4e",
-    hover="#333541", accent="#ebdbb2", strong="#fabd2f", pressed="#83a598", on="#191b1f",
-    tint="#333541", outline="#83a598", active="#ebdbb2", done="#8ec07c", mint="#23332b",
-    danger="#fb4934", rose="#260000", scroll="#657073", queued="#fabd2f", waiting="#413421",
-    field="#191b1f", selected="#26282d", action="#232120", underline="#ebdbb2",
-)
-_AZUR_BLUE = dict(
-    _AZUR, canvas="#1e2b32", panel="#222d35", edge="#384956", hover="#33434f",
-    on="#172126", tint="#33434f", done="#a2c699", mint="#203b35", danger="#dc686b",
-    field="#172126", selected="#2a363e", action="#1b262d", underline="#a9dc76",
-)
-
-THEMES = {
-    "light": ("白色主题 (Light)", _LIGHT),
-    "dark": ("深色主题 (Dark)", _DARK),
-    "azur": ("Azur", _AZUR),
-    "azur_blue": ("Azur Blue", _AZUR_BLUE),
-    "islands_azur": ("[Islands] Azur", dict(_AZUR, canvas="#26282d", action="#26282d")),
-    "islands_azur_blue": ("[Islands] Azur Blue", dict(_AZUR_BLUE, canvas="#2a363e")),
-}
-
-
-def palette(theme: str) -> dict[str, str]:
-    return THEMES.get(theme, THEMES["light"])[1]
-
+from splitpaste.themes import THEMES, is_islands, palette
 
 _QSS = Template("""
 QLabel, QPushButton, QDialog, QCheckBox, QTabBar, QComboBox, QLineEdit, QSpinBox, QMenu {
@@ -110,10 +69,12 @@ QPushButton#ItemCard:pressed { background: $hover; }
 QTabWidget::pane { background: $panel; border: 1px solid $edge; border-radius: 8px; padding: 8px; }
 QTabBar::tab { color: $muted; padding: 8px 12px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $active; border-color: $accent; font-weight: 600; }
-QLineEdit, QComboBox, QSpinBox, QMenu, QComboBox QAbstractItemView {
+QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QMenu, QComboBox QAbstractItemView {
     background: $panel; color: $ink; border: 1px solid $edge; border-radius: 6px;
     selection-background-color: $tint; selection-color: $active; padding: 4px 8px; min-height: 22px;
 }
+QListWidget::item { padding: 3px; }
+QListWidget::item:selected { background: $tint; color: $active; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: $accent; }
 QLineEdit:disabled { background: $canvas; color: $muted; }
 QCheckBox { spacing: 6px; }
@@ -162,6 +123,6 @@ def get_stylesheet(theme: str) -> str:
     rules = _QSS.substitute(colors)
     if "action" in colors:
         rules += Template(_AZUR_RULES).substitute(colors)
-    if theme.startswith("islands_"):
+    if is_islands(theme):
         rules += Template(_ISLAND_RULES).substitute(colors)
     return rules
