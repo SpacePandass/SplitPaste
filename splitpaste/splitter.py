@@ -18,6 +18,7 @@ class SplitOptions:
     strip_items: bool = True
     ignore_empty: bool = True
     tab: bool | None = None  # Legacy callers grouped tabs with spaces.
+    custom_literal: bool = False
 
 
 def build_delimiter_pattern(options: SplitOptions) -> str | None:
@@ -39,7 +40,9 @@ def build_delimiter_pattern(options: SplitOptions) -> str | None:
     split_tab = options.space if options.tab is None else options.tab
     if split_tab:
         parts.append(r"\t")
-    if options.custom_delimiters:
+    if options.custom_delimiters and options.custom_literal:
+        parts.insert(0, re.escape(options.custom_delimiters))
+    elif options.custom_delimiters:
         # Each unique character in custom_delimiters acts as a delimiter
         chars = "".join(dict.fromkeys(options.custom_delimiters))
         if chars:
