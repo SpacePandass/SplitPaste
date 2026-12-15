@@ -3,12 +3,35 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from splitpaste.splitter import SplitOptions
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "settings.json"
+
+def get_app_data_dir() -> Path:
+    """Return a writable directory for settings.json and history.json.
+
+    In frozen (.exe) mode, prefers the executable's directory (portable mode)
+    and falls back to %APPDATA%\\SplitPaste if that folder is read-only.
+    """
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        try:
+            probe = exe_dir / ".splitpaste_write_test"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return exe_dir
+        except OSError:
+            appdata = os.environ.get("APPDATA")
+            base = Path(appdata) if appdata else Path.home()
+            return base / "SplitPaste"
+    return Path(__file__).resolve().parent.parent
+
+
+DEFAULT_CONFIG_PATH = get_app_data_dir() / "settings.json"
 
 
 @dataclass

@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from splitpaste.config import get_app_data_dir
 from splitpaste.splitter import SplitOptions, split_text
 
-DEFAULT_HISTORY_PATH = Path(__file__).resolve().parent.parent / "history.json"
+DEFAULT_HISTORY_PATH = get_app_data_dir() / "history.json"
 
 
 @dataclass
