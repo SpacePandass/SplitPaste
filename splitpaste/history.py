@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from splitpaste.config import get_app_data_dir
+from splitpaste.config import get_app_data_dir, write_json
 from splitpaste.splitter import SplitOptions, split_text
 
 DEFAULT_HISTORY_PATH = get_app_data_dir() / "history.json"
@@ -95,7 +95,6 @@ class ClipboardHistory:
 
     def save(self, path: Path | None = None) -> None:
         target = path or DEFAULT_HISTORY_PATH
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = [
             {
                 "entry_id": e.entry_id,
@@ -105,7 +104,7 @@ class ClipboardHistory:
             }
             for e in self.entries[: self.max_entries]
         ]
-        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(target, payload)
 
     def load(self, path: Path | None = None) -> None:
         target = path or DEFAULT_HISTORY_PATH

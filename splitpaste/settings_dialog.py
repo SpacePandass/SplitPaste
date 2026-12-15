@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,14 +18,56 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QStyle,
+    QStyleOptionButton,
+    QStyleOptionComboBox,
+    QStyleOptionSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from splitpaste.config import AppConfig
-from splitpaste.styles import get_stylesheet
+from splitpaste.icons import glyph
+from splitpaste.styles import THEMES, get_stylesheet, palette
 from splitpaste.win_input import parse_hotkey
+
+
+class ThemeCheckBox(QCheckBox):
+    """Use the same vector tick as the history list, with native hit testing."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.isChecked():
+            opt = QStyleOptionButton()
+            self.initStyleOption(opt)
+            rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+            with QPainter(self) as painter:
+                self.window().tick.paint(painter, rect)
+
+
+class ThemeComboBox(QComboBox):
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, opt, QStyle.SubControl.SC_ComboBoxArrow, self
+        )
+        with QPainter(self) as painter:
+            self.window().down.paint(painter, rect.adjusted(3, 0, -3, 0))
+
+
+class ThemeSpinBox(QSpinBox):
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        opt = QStyleOptionSpinBox()
+        self.initStyleOption(opt)
+        with QPainter(self) as painter:
+            for control, icon in ((QStyle.SubControl.SC_SpinBoxUp, self.window().up),
+                                  (QStyle.SubControl.SC_SpinBoxDown, self.window().down)):
+                rect = self.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, control, self)
+                icon.paint(painter, rect)
 
 
 class SettingsDialog(QDialog):
@@ -38,12 +81,12 @@ class SettingsDialog(QDialog):
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.setMinimumWidth(400)
-        self.resize(420, 380)
+        self.setMinimumWidth(470)
+        self.resize(486, 430)
 
         self._build_ui()
         self._load_values(self._initial_config)
-        self.setStyleSheet(get_stylesheet(self._initial_config.theme))
+        self._on_theme_preview()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -59,9 +102,9 @@ class SettingsDialog(QDialog):
         form_general.setContentsMargins(10, 12, 10, 12)
         form_general.setSpacing(10)
 
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItem("白色主题 (Light)", "light")
-        self.theme_combo.addItem("深色主题 (Dark)", "dark")
+        self.theme_combo = ThemeComboBox()
+        for key, (label, _) in THEMES.items():
+            self.theme_combo.addItem(label, key)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview)
         form_general.addRow("界面主题：", self.theme_combo)
 
@@ -71,18 +114,18 @@ class SettingsDialog(QDialog):
         self.opacity_slider.setSingleStep(5)
         self.opacity_label = QLabel("100%")
         self.opacity_label.setFixedWidth(40)
-        self.opacity_slider.valueChanged.connect(lambda v: self.opacity_label.setText(f"{v}%"))
+        self.opacity_slider.valueChanged.connect(self._update_opacity_label)
         opacity_row.addWidget(self.opacity_slider, stretch=1)
         opacity_row.addWidget(self.opacity_label)
         form_general.addRow("窗口透明度：", opacity_row)
 
-        self.chk_always_on_top = QCheckBox("启动时保持窗口置顶（点击不抢焦点）")
+        self.chk_always_on_top = ThemeCheckBox("启动时保持窗口置顶（点击不抢焦点）")
         form_general.addRow("", self.chk_always_on_top)
 
-        self.chk_remember_pos = QCheckBox("记住上次关闭时的窗口位置与尺寸")
+        self.chk_remember_pos = ThemeCheckBox("记住上次关闭时的窗口位置与尺寸")
         form_general.addRow("", self.chk_remember_pos)
 
-        self.close_action_combo = QComboBox()
+        self.close_action_combo = ThemeComboBox()
         self.close_action_combo.addItem("最小化隐藏到托盘（关闭任务栏图标，不退出）", "minimize")
         self.close_action_combo.addItem("直接退出程序", "exit")
         form_general.addRow("关闭按钮动作：", self.close_action_combo)
@@ -96,11 +139,12 @@ class SettingsDialog(QDialog):
         form_split.setSpacing(10)
 
         delim_box = QHBoxLayout()
-        self.chk_comma = QCheckBox("逗号 (, ，)")
-        self.chk_semicolon = QCheckBox("分号 (; ；)")
-        self.chk_space = QCheckBox("空格")
-        self.chk_newline = QCheckBox("换行")
-        for chk in (self.chk_comma, self.chk_semicolon, self.chk_space, self.chk_newline):
+        self.chk_comma = ThemeCheckBox("逗号 (, ，)")
+        self.chk_semicolon = ThemeCheckBox("分号 (; ；)")
+        self.chk_space = ThemeCheckBox("空格")
+        self.chk_newline = ThemeCheckBox("换行")
+        self.chk_tab = ThemeCheckBox("Tab")
+        for chk in (self.chk_comma, self.chk_semicolon, self.chk_space, self.chk_tab, self.chk_newline):
             delim_box.addWidget(chk)
         form_split.addRow("默认分隔符：", delim_box)
 
@@ -108,22 +152,25 @@ class SettingsDialog(QDialog):
         self.custom_delim_edit.setPlaceholderText("例如：| 或 、/（每个字符均作为分隔符）")
         form_split.addRow("自定义分隔符：", self.custom_delim_edit)
 
-        self.chk_strip = QCheckBox("自动去除每条文本首尾空格")
+        self.chk_strip = ThemeCheckBox("自动去除每条文本首尾空格")
         form_split.addRow("", self.chk_strip)
 
-        self.chk_ignore_empty = QCheckBox("忽略拆分产生的空条目")
+        self.chk_ignore_empty = ThemeCheckBox("忽略空条目（取消勾选时空项仅执行跳格动作）")
         form_split.addRow("", self.chk_ignore_empty)
 
-        self.chk_auto_listen = QCheckBox("自动监听系统剪贴板并实时拆分")
+        self.chk_auto_listen = ThemeCheckBox("自动监听系统剪贴板并实时拆分")
         form_split.addRow("", self.chk_auto_listen)
+        self.chk_import = ThemeCheckBox("启动时导入 Win+V 历史（需开启监听）")
+        self.chk_import.setToolTip("已从本地清除的记录可能从系统历史重新导入")
+        form_split.addRow("", self.chk_import)
 
-        self.max_history_spin = QSpinBox()
+        self.max_history_spin = ThemeSpinBox()
         self.max_history_spin.setRange(5, 300)
         self.max_history_spin.setSingleStep(10)
         self.max_history_spin.setSuffix(" 条")
         form_split.addRow("历史记录上限：", self.max_history_spin)
 
-        self.chk_persist_history = QCheckBox("退出时保留历史记录（下次启动自动恢复）")
+        self.chk_persist_history = ThemeCheckBox("明文保存历史到本地（关闭后保留已有文件）")
         form_split.addRow("", self.chk_persist_history)
 
         self.tabs.addTab(tab_split, "拆分与历史")
@@ -134,21 +181,21 @@ class SettingsDialog(QDialog):
         form_paste.setContentsMargins(10, 12, 10, 12)
         form_paste.setSpacing(10)
 
-        self.post_key_combo = QComboBox()
-        self.post_key_combo.addItem("Tab ⇥（下一输入框 / 单元格）", "tab")
-        self.post_key_combo.addItem("Enter ↵（下一行 / 确认）", "enter")
+        self.post_key_combo = ThemeComboBox()
+        self.post_key_combo.addItem("Tab（下一输入框 / 单元格）", "tab")
+        self.post_key_combo.addItem("Enter（下一行 / 确认）", "enter")
         self.post_key_combo.addItem("↓ 方向下键（表格下一行）", "down")
         self.post_key_combo.addItem("→ 方向右键（表格右一格）", "right")
         self.post_key_combo.addItem("无（仅粘贴不跳格）", "none")
         form_paste.addRow("粘贴后动作：", self.post_key_combo)
 
-        self.click_delay_spin = QSpinBox()
+        self.click_delay_spin = ThemeSpinBox()
         self.click_delay_spin.setRange(10, 300)
         self.click_delay_spin.setSingleStep(5)
         self.click_delay_spin.setSuffix(" ms")
         form_paste.addRow("粘贴触发延迟：", self.click_delay_spin)
 
-        self.paste_delay_spin = QSpinBox()
+        self.paste_delay_spin = ThemeSpinBox()
         self.paste_delay_spin.setRange(10, 500)
         self.paste_delay_spin.setSingleStep(10)
         self.paste_delay_spin.setSuffix(" ms")
@@ -159,7 +206,7 @@ class SettingsDialog(QDialog):
         delay_hint.setWordWrap(True)
         form_paste.addRow("", delay_hint)
 
-        self.chk_enable_hotkeys = QCheckBox("启用全局快捷键")
+        self.chk_enable_hotkeys = ThemeCheckBox("启用全局快捷键")
         self.chk_enable_hotkeys.toggled.connect(self._on_toggle_hotkeys_enabled)
         form_paste.addRow("", self.chk_enable_hotkeys)
 
@@ -213,6 +260,8 @@ class SettingsDialog(QDialog):
         self.chk_comma.setChecked(cfg.split_comma)
         self.chk_semicolon.setChecked(cfg.split_semicolon)
         self.chk_space.setChecked(cfg.split_space)
+        self.chk_tab.setChecked(cfg.split_tab)
+        self.chk_import.setChecked(cfg.import_system_history)
         self.chk_newline.setChecked(cfg.split_newline)
         self.custom_delim_edit.setText(cfg.custom_delimiters)
         self.chk_strip.setChecked(cfg.strip_items)
@@ -231,8 +280,15 @@ class SettingsDialog(QDialog):
         self.hotkey_split_edit.setText(cfg.hotkey_split_clip)
         self._on_toggle_hotkeys_enabled(cfg.enable_hotkeys)
 
+    def _update_opacity_label(self, value: int) -> None:
+        self.opacity_label.setText(f"{value}%")
+
     def _on_theme_preview(self) -> None:
         theme = str(self.theme_combo.currentData() or "light")
+        colors = palette(theme)
+        self.tick = glyph("check", colors["on"])
+        self.down = glyph("down", colors["muted"])
+        self.up = glyph("up", colors["muted"])
         self.setStyleSheet(get_stylesheet(theme))
 
     def _on_toggle_hotkeys_enabled(self, enabled: bool) -> None:
@@ -257,7 +313,7 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "快捷键格式无效", f"拆分剪贴板热键格式无效：{hk_split}\n示例：Ctrl+Alt+S")
                 self.tabs.setCurrentIndex(2)
                 return
-            if hk_next.lower() == hk_split.lower():
+            if parse_hotkey(hk_next) == parse_hotkey(hk_split):
                 QMessageBox.warning(self, "快捷键冲突", "两个全局快捷键不能相同，请修改其中一个。")
                 self.tabs.setCurrentIndex(2)
                 return
@@ -275,6 +331,8 @@ class SettingsDialog(QDialog):
             split_comma=self.chk_comma.isChecked(),
             split_semicolon=self.chk_semicolon.isChecked(),
             split_space=self.chk_space.isChecked(),
+            split_tab=self.chk_tab.isChecked(),
+            import_system_history=self.chk_import.isChecked(),
             split_newline=self.chk_newline.isChecked(),
             custom_delimiters=self.custom_delim_edit.text(),
             strip_items=self.chk_strip.isChecked(),

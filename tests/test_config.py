@@ -61,3 +61,30 @@ def test_parse_hotkey_valid_and_invalid():
     assert parse_hotkey("ctrl + shift + F5") == (MOD_CONTROL | MOD_SHIFT, 0x74)
     assert parse_hotkey("V") is None
     assert parse_hotkey("Ctrl+InvalidKey") is None
+
+
+def test_legacy_tab_and_privacy_defaults(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"split_space":true,"persist_history":true}')
+    cfg = load_config(path)
+    assert cfg.split_tab and cfg.persist_history
+    assert not cfg.import_system_history
+    assert not AppConfig().persist_history
+    cfg.split_tab = False
+    save_config(cfg, path)
+    assert not load_config(path).split_tab
+
+
+def test_atomic_write_failure_keeps_old_file(tmp_path, monkeypatch):
+    import pytest
+    path = tmp_path / "settings.json"
+    path.write_text("{}")
+
+    def fail(*args):
+        raise PermissionError()
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(PermissionError):
+        save_config(AppConfig(), path)
+    assert path.read_text() == "{}"
+    assert list(tmp_path.iterdir()) == [path]
