@@ -33,3 +33,10 @@ def test_split_no_delimiters_returns_whole_text():
 def test_split_empty_input():
     assert split_text("") == []
     assert split_text("   \n\t  ") == []
+
+
+def test_excel_empty_cells_and_spaces():
+    opts = SplitOptions(tab=True, ignore_empty=False)
+    assert split_text("A B\t\tC\t", opts) == ["A B", "", "C", ""]
+    assert split_text("A\t\tC", SplitOptions(space=True, ignore_empty=False)) == ["A", "", "C"]
+    assert split_text("A\tB C", SplitOptions(tab=False, space=True)) == ["A\tB", "C"]

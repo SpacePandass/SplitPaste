@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import sys
-import time
 from ctypes import wintypes
 
 IS_WINDOWS = sys.platform == "win32"
@@ -128,6 +127,8 @@ if IS_WINDOWS:
     ]
     user32.SetWindowPos.restype = wintypes.BOOL
 
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
 
@@ -246,53 +247,51 @@ def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
     )
 
 
-def _send_inputs(inputs: list[INPUT]) -> None:
-    if not IS_WINDOWS or not inputs:
-        return
-    array_type = INPUT * len(inputs)
-    arr = array_type(*inputs)
-    user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+def foreground_window() -> int:
+    return (user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
 
 
-def _release_held_modifiers() -> None:
-    """Release Ctrl/Alt/Shift if currently held down (e.g., when triggered by a global hotkey)."""
-    if not IS_WINDOWS:
-        return
-    to_release: list[INPUT] = []
-    for vk in (VK_CONTROL, VK_MENU, VK_SHIFT):
-        if user32.GetAsyncKeyState(vk) & 0x8000:
-            to_release.append(_make_key_input(vk, key_up=True))
-    if to_release:
-        _send_inputs(to_release)
-        time.sleep(0.015)
+def clipboard_sequence() -> int:
+    return user32.GetClipboardSequenceNumber() if IS_WINDOWS else 0
 
 
-def send_paste_and_post_key(post_key: str = "tab", paste_delay_ms: int = 60) -> None:
-    """Simulate Ctrl+V in the currently focused window, followed by an optional key."""
-    if not IS_WINDOWS:
-        return
-
-    _release_held_modifiers()
-
-    # Send Ctrl + V
-    _send_inputs(
-        [
-            _make_key_input(VK_CONTROL, key_up=False),
-            _make_key_input(VK_V, key_up=False),
-            _make_key_input(VK_V, key_up=True),
-            _make_key_input(VK_CONTROL, key_up=True),
-        ]
+def modifiers_held() -> bool:
+    return IS_WINDOWS and any(
+        user32.GetAsyncKeyState(vk) & 0x8000
+        for vk in (VK_CONTROL, VK_MENU, VK_SHIFT, 0x5B, 0x5C)
     )
 
-    vk_post = POST_KEY_VK_MAP.get(post_key)
-    if vk_post is not None:
-        time.sleep(max(0.01, paste_delay_ms / 1000.0))
-        _send_inputs(
-            [
-                _make_key_input(vk_post, key_up=False),
-                _make_key_input(vk_post, key_up=True),
-            ]
-        )
+
+def _send_inputs(inputs: list[INPUT]) -> bool:
+    if not IS_WINDOWS or not inputs:
+        return False
+    arr = (INPUT * len(inputs))(*inputs)
+    sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+    if 0 < sent < len(inputs):
+        # Release only keys left down by the accepted prefix.
+        held = set()
+        for event in inputs[:sent]:
+            key = event.union.ki
+            if key.dwFlags & KEYEVENTF_KEYUP:
+                held.discard(key.wVk)
+            else:
+                held.add(key.wVk)
+        if held:
+            releases = (INPUT * len(held))(*(_make_key_input(v, True) for v in held))
+            user32.SendInput(len(held), releases, ctypes.sizeof(INPUT))
+    return sent == len(inputs)
+
+
+def send_paste() -> bool:
+    return _send_inputs([
+        _make_key_input(VK_CONTROL), _make_key_input(VK_V),
+        _make_key_input(VK_V, True), _make_key_input(VK_CONTROL, True),
+    ])
+
+
+def send_post_key(post_key: str) -> bool:
+    vk = POST_KEY_VK_MAP[post_key]
+    return vk is None or _send_inputs([_make_key_input(vk), _make_key_input(vk, True)])
 
 
 def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
