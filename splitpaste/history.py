@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from splitpaste.media import Media
 from splitpaste.config import get_app_data_dir, write_json
 from splitpaste.splitter import SplitOptions, split_text
 
@@ -23,8 +24,12 @@ class HistoryEntry:
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
     collapsed: bool = False
     pasted_indices: set[int] = field(default_factory=set)
+    excel: bool = False
+    media: Media | None = None
 
     def split_items(self, options: SplitOptions) -> list[str]:
+        if self.media:
+            return [self.media.label]
         return split_text(self.raw_text, options)
 
 
@@ -35,24 +40,24 @@ class ClipboardHistory:
         self.max_entries = max(1, int(max_entries))
         self.entries: list[HistoryEntry] = []
 
-    def add(self, text: str, created_at: str | None = None) -> HistoryEntry | None:
+    def add(self, text: str, created_at: str | None = None, *, excel: bool = False, media: Media | None = None) -> HistoryEntry | None:
         """Insert *text* at the top of history.
 
         If an identical raw_text already exists, move it to the top and refresh its timestamp.
         """
-        if not text or not text.strip():
+        if not text or (not excel and not text.strip()):
             return None
 
         time_str = created_at or datetime.now().strftime("%H:%M:%S")
         for idx, existing in enumerate(self.entries):
-            if existing.raw_text == text:
+            if existing.raw_text == text and existing.excel == excel and existing.media == media:
                 entry = self.entries.pop(idx)
                 entry.created_at = time_str
                 entry.collapsed = False
                 self.entries.insert(0, entry)
                 return entry
 
-        entry = HistoryEntry(raw_text=text, created_at=time_str)
+        entry = HistoryEntry(raw_text=text, created_at=time_str, excel=excel, media=media)
         self.entries.insert(0, entry)
         self.trim()
         return entry
@@ -92,6 +97,15 @@ class ClipboardHistory:
     def trim(self) -> None:
         if len(self.entries) > self.max_entries:
             del self.entries[self.max_entries :]
+        # Bound decoded image memory independently of the entry count.
+        used = 0
+        for entry in self.entries[:]:
+            if entry.media and entry.media.image is not None:
+                size = entry.media.image.sizeInBytes()
+                if used and used + size > 128 * 1024 * 1024:
+                    self.entries.remove(entry)
+                else:
+                    used += size
 
     def save(self, path: Path | None = None) -> None:
         target = path or DEFAULT_HISTORY_PATH
@@ -101,8 +115,9 @@ class ClipboardHistory:
                 "raw_text": e.raw_text,
                 "created_at": e.created_at,
                 "collapsed": e.collapsed,
+                "excel": e.excel,
             }
-            for e in self.entries[: self.max_entries]
+            for e in self.entries[: self.max_entries] if e.media is None
         ]
         write_json(target, payload)
 
@@ -119,11 +134,13 @@ class ClipboardHistory:
                 if not isinstance(item, dict):
                     continue
                 text = item.get("raw_text")
-                if not isinstance(text, str) or not text.strip():
+                excel = item.get("excel") is True
+                if not isinstance(text, str) or not text or (not excel and not text.strip()):
                     continue
                 loaded.append(
                     HistoryEntry(
                         raw_text=text,
+                        excel=excel,
                         entry_id=str(item.get("entry_id") or uuid.uuid4().hex[:10]),
                         created_at=str(item.get("created_at") or ""),
                         collapsed=bool(item.get("collapsed", False)),

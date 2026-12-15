@@ -27,6 +27,7 @@ def qt():
 
 @pytest.fixture
 def window(qt, monkeypatch):
+    monkeypatch.setattr(app.excel, 'is_excel_copy', lambda: False)
     clipboard = Mock()
     clipboard.ownsClipboard.return_value = True
     clipboard.setText.side_effect = lambda text: setattr(clipboard.text, "return_value", text)
@@ -48,6 +49,15 @@ def window(qt, monkeypatch):
     widget._is_exiting = True
     widget.deleteLater()
     qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_cards_show_content_without_generated_numbers(window):
+    entry = window.add_clipboard_text("00123,张三")
+    for index, value in enumerate(("00123", "张三")):
+        card = window._card_buttons[entry.entry_id, index]
+        card.resize(240, 40)
+        card.grab()
+        assert card.text() == value
 
 
 def test_serial_order_and_empty_cell(window):
@@ -260,3 +270,209 @@ def test_azur_settings_roundtrip(qt, key, tmp_path):
     assert load_config(target).theme == key
     dialog.deleteLater()
     qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_excel_grid_release(window, monkeypatch, qt):
+    from PySide6.QtCore import Qt, QPoint
+    from PySide6.QtTest import QTest
+    monkeypatch.setattr(app.excel, "is_excel_copy", lambda: True)
+    write = Mock(return_value="ok")
+    monkeypatch.setattr(app.excel, "paste_cells", write)
+    clipboard = app.QApplication.clipboard()
+    clipboard.text.return_value = 'A\tB\tC\r\nD\t\t"X\nY"\r\n'
+    window._config.auto_listen = True
+    window._on_clipboard_changed()
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    window.resize(520, 620)
+    window.show()
+    qt.processEvents()
+    grid = window.items_container.findChild(app.excel.ExcelGrid)
+    view = grid.viewport()
+    def point(r, c):
+        return grid.visualRect(grid.model().index(r, c)).center()
+
+    QTest.mousePress(view, Qt.LeftButton, pos=point(0, 1))
+    write.assert_not_called()
+    QTest.mouseRelease(view, Qt.LeftButton, pos=point(0, 1))
+    write.assert_called_once_with([["B"]], 43210)
+    write.reset_mock()
+    QTest.mousePress(view, Qt.LeftButton, pos=point(1, 2))
+    QTest.mouseMove(view, point(0, 1))
+    write.assert_not_called()
+    QTest.mouseRelease(view, Qt.LeftButton, pos=point(0, 1))
+    write.assert_called_once_with([["B", "C"], ["", "X\nY"]], 43210)
+    write.reset_mock()
+    QTest.mouseClick(view, Qt.RightButton, pos=point(0, 0))
+    QTest.mousePress(view, Qt.LeftButton, pos=point(0, 0))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(-10, 2))
+    window.paste_next_item()
+    write.assert_not_called()
+    clipboard.setText.assert_not_called()
+    win_input.send_paste.assert_not_called()
+
+
+def test_excel_target_guard(monkeypatch):
+    excel = app.excel
+    monkeypatch.setattr(win_input, "IS_WINDOWS", True)
+    get_window = Mock(return_value=None)
+    monkeypatch.setattr(excel, "_excel_window", get_window)
+    assert "请先" in excel.paste_cells([["A"]], 42)
+    target = SimpleNamespace(MergeCells=False, Value2=None)
+    sheet = Mock()
+    sheet.Range.return_value = target
+    cell = SimpleNamespace(Row=5, Column=26, Address="$Z$5", Worksheet=sheet)
+    get_window.return_value = SimpleNamespace(ActiveCell=cell)
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 43)
+    rows = [["001", "=2+3"], ["", "D"]]
+    assert "取消" in excel.paste_cells(rows, 42)
+    assert target.Value2 is None
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 42)
+    assert "已写入" in excel.paste_cells(rows, 42)
+    sheet.Range.assert_called_with("$Z$5", "AA6")
+    assert target.Value2 == (("'001", "'=2+3"), (None, "'D"))
+
+
+def test_excel_cells_and_history(tmp_path):
+    from splitpaste.history import ClipboardHistory
+    text = 'A\t"b\tc"\t\r\n\t"say ""hi"""\t\r\n'
+    assert app.excel.parse_cells(text) == [["A", "b\tc", ""], ["", 'say "hi"', ""]]
+    history = ClipboardHistory()
+    history.add(text)
+    history.add(text, excel=True)
+    path = tmp_path / "test.json"
+    history.save(path)
+    history.load(path)
+    assert [e.excel for e in history.entries] == [True, False]
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_excel_grid_layout(qt, theme):
+    from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel
+    rows = [["A", "B", "12", "1,200.00"]] * 10
+    grid = app.excel.ExcelGrid(rows, app.palette(theme), None)
+    grid.setAttribute(Qt.WA_DontShowOnScreen)
+    grid.show()
+    model = grid.model()
+    block = QItemSelection(model.index(0, 1), model.index(2, 2))
+    grid.selectionModel().select(block, QItemSelectionModel.Select)
+    assert model.index(0, 3).data(Qt.TextAlignmentRole) & Qt.AlignRight
+    for width in (400, 240, 400):
+        grid.resize(width, grid.height())
+        qt.processEvents()
+        assert not grid.grab().isNull()
+        assert grid.horizontalScrollBar().isVisible() == (width == 240)
+        assert grid.verticalScrollBar().isVisible()
+        assert grid.viewport().height() == 7 * grid.rowHeight(0)
+        assert len(grid.selectedIndexes()) == 6
+    grid.close()
+    grid.deleteLater()
+
+
+def test_custom_delimiter_settings_and_toggle(window, qt, tmp_path):
+    dialog = app.SettingsDialog(window._config)
+    dialog.custom_delim_edit.setText("||")
+    dialog.chk_literal.setChecked(True)
+    dialog._on_save()
+    path = tmp_path / "settings.json"
+    save_config(dialog.result_config(), path)
+    window._config = load_config(path)
+    window._apply_config_to_ui()
+    window.add_clipboard_text("A|B||C,D")
+    assert list(window._target_texts.values()) == ["A|B", "C", "D"]
+    window.btn_custom.click()
+    assert list(window._target_texts.values()) == ["A|B||C", "D"]
+    window.btn_custom.click()
+    assert list(window._target_texts.values()) == ["A|B", "C", "D"]
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("kind", ["files", "image", "missing"])
+def test_media_roundtrip(window, tmp_path, kind):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QImage
+    clipboard = app.QApplication.clipboard()
+    mime = QMimeData()
+    mime.setText("do not paste this")
+    if kind == "image":
+        image = QImage(55, 24, QImage.Format_ARGB32)
+        image.fill(0xFF55AA88)
+        mime.setImageData(image)
+    else:
+        paths = [tmp_path / "a,b.png", tmp_path / "file two.txt"]
+        for path in paths:
+            path.touch()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    clipboard.mimeData.return_value = mime
+    window._config.auto_listen = True
+    window._on_clipboard_changed()
+    entry = window._history.entries[0]
+    assert entry.media and len(window._flat_targets) == 1
+    history = tmp_path / "saved.json"
+    window._history.save(history)
+    assert history.read_text(encoding="utf8").strip() == "[]"
+    if kind == "missing":
+        paths[0].rename(tmp_path / "renamed.png")
+    window._card_buttons[window._flat_targets[0]].click()
+    clipboard.setText.assert_not_called()
+    if kind == "missing":
+        clipboard.setMimeData.assert_not_called()
+        assert not window._queue.jobs
+        win_input.send_paste.assert_not_called()
+        return
+    output = clipboard.setMimeData.call_args.args[0]
+    assert not output.hasFormat("text/plain")
+    if kind == "image":
+        assert output.imageData() == image
+    else:
+        assert output.urls() == mime.urls()
+    window._queue._step()
+    window._queue._step()
+    win_input.send_paste.assert_called_once()
+    win_input.send_post_key.assert_not_called()
+    assert entry.pasted_indices == {0}
+
+
+def test_denied_pipe_still_starts(tmp_path):
+    import subprocess
+    import sys
+    code = """
+from splitpaste import app
+from pathlib import Path
+import sys
+class Denied(app.QLocalServer):
+    def listen(self, name):
+        return False
+    def errorString(self):
+        return "access denied"
+app.QLocalServer = Denied
+app.get_app_data_dir = lambda: Path(sys.argv[1])
+app.load_config = lambda: app.AppConfig(auto_listen=False, enable_hotkeys=False)
+app.SplitPasteWindow._setup_tray = lambda self: None
+app.SplitPasteWindow._connect_clipboard = lambda self: None
+app.SplitPasteWindow._save_current_config = lambda self: None
+def show(self):
+    print("started", flush=True)
+    app.QTimer.singleShot(0, app.QApplication.quit)
+app.SplitPasteWindow.show_with_animation = show
+sys.exit(app.run())
+"""
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), QT_QPA_PLATFORM="offscreen")
+    result = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)],
+                            env=env, capture_output=True, timeout=12, check=True)
+    assert b"started" in result.stdout
+    assert "QLocalServer.listen: access denied" in (tmp_path / "startup.log").read_text(encoding="utf8")
+
+
+@pytest.mark.skipif(not win_input.IS_WINDOWS, reason="Win32 styles")
+def test_unpin_allows_taskbar_activation(window, monkeypatch):
+    styles = {win_input.GWL_STYLE: 0, win_input.GWL_EXSTYLE: 0}
+    monkeypatch.setattr(win_input, "_GetWindowLongPtr", lambda hwnd, key: styles[key])
+    monkeypatch.setattr(win_input, "_SetWindowLongPtr", lambda hwnd, key, value: styles.update({key: value}))
+    monkeypatch.setattr(win_input, "user32", Mock())
+    for pinned in (True, False, True):
+        window._on_toggle_pin(pinned)
+        assert styles[win_input.GWL_STYLE] & win_input.WS_MINIMIZEBOX
+        ex = styles[win_input.GWL_EXSTYLE]
+        assert ex & win_input.WS_EX_APPWINDOW
+        assert bool(ex & win_input.WS_EX_NOACTIVATE) == pinned
+        assert bool(ex & win_input.WS_EX_TOPMOST) == pinned

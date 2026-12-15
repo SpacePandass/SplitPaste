@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import sys
+from datetime import datetime
 from ctypes import wintypes
 
 from PySide6.QtCore import (
@@ -21,7 +22,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -39,7 +40,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from splitpaste.config import AppConfig, load_config, save_config
+from splitpaste.config import AppConfig, load_config, save_config, get_app_data_dir
+from splitpaste import excel
+from splitpaste.media import Media
 from splitpaste.history import ClipboardHistory, HistoryEntry
 from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
@@ -80,6 +83,7 @@ class ItemCardButton(QPushButton):
         state: str,
         icons: dict[str, QIcon],
         parent: QWidget | None = None,
+        media: Media | None = None,
     ) -> None:
         super().__init__(parent)
         self.entry_id = entry_id
@@ -92,6 +96,13 @@ class ItemCardButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setToolTip(text)
+        if media and media.image is not None:
+            thumbnail = QPixmap.fromImage(media.image.scaled(96, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self._icons = dict.fromkeys(icons, QIcon(thumbnail))
+            self.setIconSize(thumbnail.size())
+            self.setMinimumHeight(thumbnail.height() + 18)
+        elif media:
+            self.setToolTip("\n".join(media.paths))
         self.set_state(state)
 
     def set_state(self, state: str) -> None:
@@ -108,10 +119,9 @@ class ItemCardButton(QPushButton):
         self._update_preview()
 
     def _update_preview(self) -> None:
-        prefix = f"{self.index + 1:02d}    "
-        inset = 44
+        inset = 29 + self.iconSize().width()
         text = " ".join(self.full_text.splitlines()) or "（空项，仅执行跳格动作）"
-        preview = self.fontMetrics().elidedText(prefix + text, Qt.TextElideMode.ElideRight,
+        preview = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
                                                max(1, self.width() - inset))
         self.setText(preview.replace("&", "&&"))
 
@@ -171,12 +181,10 @@ class SplitPasteWindow(QWidget):
         self.setWindowIcon(app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Window
-            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, self._config.always_on_top)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.resize(self._config.window_width, self._config.window_height)
         self.setMinimumSize(304, 320)
@@ -288,7 +296,8 @@ class SplitPasteWindow(QWidget):
         self.btn_tab = self._make_pill("Tab", checked=False)
         self.btn_newline = self._make_pill("换行", checked=True)
 
-        for btn in (self.btn_comma, self.btn_semicolon, self.btn_space, self.btn_tab, self.btn_newline):
+        self.btn_custom = self._make_pill("自定", checked=False)
+        for btn in (self.btn_comma, self.btn_semicolon, self.btn_space, self.btn_tab, self.btn_newline, self.btn_custom):
             btn.toggled.connect(self._on_delimiter_toggled)
             delim_row.addWidget(btn, 1)
         body.addLayout(delim_row)
@@ -396,6 +405,7 @@ class SplitPasteWindow(QWidget):
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, self._config.always_on_top)
             self.setStyleSheet(get_stylesheet(self._config.theme))
             colors = palette(self._config.theme)
             for name, button in self._toolbar.items():
@@ -416,6 +426,9 @@ class SplitPasteWindow(QWidget):
             self.btn_tab.setChecked(self._config.split_tab)
             self.btn_space.setChecked(self._config.split_space)
             self.btn_newline.setChecked(self._config.split_newline)
+            custom = self._config.custom_delimiters
+            self.btn_custom.setChecked(bool(custom and self._config.custom_enabled))
+            self.btn_custom.setToolTip(f"自定义分隔符 {custom}" if custom else "点击设置自定义分隔符")
 
             self.post_key_group.setExclusive(False)
             for key_id, btn in self._post_key_buttons.items():
@@ -500,7 +513,7 @@ class SplitPasteWindow(QWidget):
 
     # --- Settings dialog ---
 
-    def open_settings(self) -> None:
+    def open_settings(self, checked=False, *, edit_custom=False) -> None:
         if self._settings_dialog is not None and self._settings_dialog.isVisible():
             self._settings_dialog.raise_()
             self._settings_dialog.activateWindow()
@@ -509,6 +522,9 @@ class SplitPasteWindow(QWidget):
         self._queue.cancel()
         dialog = SettingsDialog(self._config, parent=None)
         dialog.setWindowIcon(self.windowIcon())
+        if edit_custom:
+            dialog.tabs.setCurrentIndex(1)
+            dialog.custom_delim_edit.setFocus()
         self._settings_dialog = dialog
         if dialog.exec() == QDialog.DialogCode.Accepted:
             previous = self.current_split_options()
@@ -620,11 +636,8 @@ class SplitPasteWindow(QWidget):
         busy = bool(self._queue.jobs)
         self._queue.cancel("剪贴板已改变")
         if self._config.auto_listen:
-            text = QApplication.clipboard().text()
-            if text and text.strip():
-                self.add_clipboard_text(text)
-                if busy:
-                    self._set_status("新复制已收录，队列停止，请核对进度")
+            if self.load_from_clipboard(force=False) and busy:
+                self._set_status("新复制已收录，队列停止，请核对进度")
 
     def _hotkey_split_and_show(self) -> None:
         if self.isMinimized() or not self.isVisible():
@@ -642,10 +655,11 @@ class SplitPasteWindow(QWidget):
             self._history.merge_system_history(sys_items)
 
         # Also ensure the active clipboard text is captured if not already present
-        current_text = QApplication.clipboard().text()
-        if current_text and current_text.strip():
-            if not self._history.entries or self._history.entries[0].raw_text != current_text:
-                self._history.add(current_text)
+        current_text, source, media = self._clipboard_content()
+        if current_text:
+            first = self._history.entries[0] if self._history.entries else None
+            if not first or first.raw_text != current_text or first.excel != source or first.media != media:
+                self._history.add(current_text, excel=source, media=media)
 
         if self._history.entries:
             self._next_target = None
@@ -655,22 +669,33 @@ class SplitPasteWindow(QWidget):
                 f"已加载剪贴板记录，共 {len(self._history.entries)} 条"
             )
 
-    def load_from_clipboard(self, force: bool = True) -> None:
-        text = QApplication.clipboard().text()
-        if not text or not text.strip():
-            if force:
-                self._set_status("剪贴板中没有可读取的文本")
-            return
-        self.add_clipboard_text(text)
+    @staticmethod
+    def _clipboard_content() -> tuple[str, bool, Media | None]:
+        clipboard = QApplication.clipboard()
+        # Excel ranges also advertise a bitmap preview. Prefer the original cell grid.
+        if excel.is_excel_copy():
+            return clipboard.text(), True, None
+        media = Media.capture(clipboard.mimeData())
+        if media:
+            return media.label, False, media
+        return clipboard.text(), False, None
 
-    def add_clipboard_text(self, text: str) -> HistoryEntry | None:
+    def load_from_clipboard(self, force: bool = True) -> HistoryEntry | None:
+        text, source, media = self._clipboard_content()
+        if not text or (not source and not text.strip()):
+            if force:
+                self._set_status("剪贴板中没有可读取的文本、图片或文件")
+            return
+        return self.add_clipboard_text(text, is_excel=source, media=media)
+
+    def add_clipboard_text(self, text: str, *, is_excel: bool = False, media: Media | None = None) -> HistoryEntry | None:
         """Append *text* to the top of clipboard history without overwriting older items."""
         self._queue.cancel()
-        entry = self._history.add(text)
+        entry = self._history.add(text, excel=is_excel, media=media)
         if entry is None:
             return None
 
-        items = entry.split_items(self.current_split_options())
+        items = [] if entry.excel else entry.split_items(self.current_split_options())
         # Point next sequential paste to the first unpasted item of the newly added entry
         self._next_target = None
         for idx in range(len(items)):
@@ -681,6 +706,12 @@ class SplitPasteWindow(QWidget):
         self._rebuild_history_view()
         self.scroll_area.verticalScrollBar().setValue(0)
         self._save_history_if_enabled()
+        if entry.media:
+            self._set_status("已收录 · 点击粘贴，仅本次会话可用")
+            return entry
+        if entry.excel:
+            self._set_status("先选 Excel 目标格，再单击或拖选网格")
+            return entry
         self._set_status(
             f"已收录（拆出 {len(items)} 项，共 {len(self._history.entries)} 条历史）"
         )
@@ -689,6 +720,14 @@ class SplitPasteWindow(QWidget):
     def _on_delimiter_toggled(self) -> None:
         if self._syncing_ui:
             return
+        if self.btn_custom.isChecked() and not self._config.custom_delimiters:
+            self.btn_custom.blockSignals(True)
+            self.btn_custom.setChecked(False)
+            self.btn_custom.blockSignals(False)
+            self.open_settings(edit_custom=True)
+            return
+        if self._config.custom_delimiters:
+            self._config.custom_enabled = self.btn_custom.isChecked()
         self._config.split_comma = self.btn_comma.isChecked()
         self._config.split_semicolon = self.btn_semicolon.isChecked()
         self._queue.cancel()
@@ -700,7 +739,7 @@ class SplitPasteWindow(QWidget):
         self._history.reset_pasted()
         self._next_target = None
         self._rebuild_history_view()
-        self._set_status("已按新分隔符实时重拆全部历史记录")
+        self._set_status("已重新拆分文本，Excel 网格保留原行列")
 
     def _rebuild_history_view(self) -> None:
         self._flat_targets.clear()
@@ -716,7 +755,7 @@ class SplitPasteWindow(QWidget):
 
         if not self._history.entries:
             empty = QLabel(
-                "暂无剪贴板记录\n\n复制文本，或点击「读取」\n拆分后点击条目即可粘贴",
+                "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
                 self.items_container,
             )
             empty.setObjectName("EmptyHint")
@@ -731,8 +770,8 @@ class SplitPasteWindow(QWidget):
         opts = self.current_split_options()
         entry_items_list: list[tuple[HistoryEntry, list[str]]] = []
         for entry in self._history.entries:
-            items = entry.split_items(opts)
-            if not items:
+            items = [] if entry.excel else entry.split_items(opts)
+            if not items and not entry.excel:
                 continue
             entry_items_list.append((entry, items))
             for idx, item_text in enumerate(items):
@@ -762,11 +801,13 @@ class SplitPasteWindow(QWidget):
             if len(preview_raw) > 16:
                 preview_raw = preview_raw[:15] + "…"
             time_part = f"{entry.created_at} · " if entry.created_at else ""
-            header_text = (
-                f"{time_part}{len(items)} 项 · {preview_raw}"
-                if entry.collapsed
-                else f"{time_part}{len(items)} 项"
-            )
+            rows = excel.parse_cells(entry.raw_text) if entry.excel else None
+            summary = f"Excel · {len(rows)} 行 × {len(rows[0])} 列" if rows else f"{len(items)} 项"
+            if entry.media:
+                summary = "图片" if entry.media.image is not None else f"文件 · {len(entry.media.paths)} 项"
+            header_text = time_part + summary
+            if entry.collapsed:
+                header_text += f" · {preview_raw}"
 
             toggle_btn = QPushButton(header_text.replace("&", "&&"), group_frame)
             toggle_btn.setIcon(glyph("right" if entry.collapsed else "down", palette(self._config.theme)["muted"]))
@@ -789,10 +830,15 @@ class SplitPasteWindow(QWidget):
             group_layout.addLayout(hdr_row)
 
             if not entry.collapsed:
+                if rows:
+                    grid = excel.ExcelGrid(rows, palette(self._config.theme), group_frame)
+                    grid.selected_cells.connect(self._paste_excel)
+                    group_layout.addWidget(grid)
                 for idx, item_text in enumerate(items):
                     key = (entry.entry_id, idx)
                     state = self._state_for_target(key)
-                    card = ItemCardButton(entry.entry_id, idx, item_text, state, self._card_icons, group_frame)
+                    card = ItemCardButton(entry.entry_id, idx, item_text, state, self._card_icons,
+                                          group_frame, entry.media)
                     card.clicked.connect(
                         lambda _c, eid=entry.entry_id, i=idx: self.paste_target(eid, i)
                     )
@@ -852,12 +898,20 @@ class SplitPasteWindow(QWidget):
         num_entries = len(self._history.entries)
         total_items = len(self._flat_targets)
         done_items = sum(1 for key in self._flat_targets if self._is_pasted(key))
-        if num_entries == 0:
-            self.count_badge.setText("0条")
+        if not total_items:
+            self.count_badge.setText(f"{num_entries}条")
         else:
             count = f"{done_items}/{total_items}" if total_items < 1000 else f"{done_items * 100 // total_items}%"
             self.count_badge.setText(count)
         self.count_badge.setToolTip(f"{num_entries} 条历史，已处理 {done_items} 项，共 {total_items} 项")
+
+    def _paste_excel(self, rows: list[list[str]]) -> None:
+        if self._settings_dialog or self._is_exiting:
+            return
+        if self._queue.jobs:
+            self._set_status("请先停止或等待文本粘贴完成")
+            return
+        self._set_status(excel.paste_cells(rows, foreground_window()))
 
     def paste_target(self, entry_id: str, item_index: int) -> None:
         key = (entry_id, item_index)
@@ -870,8 +924,8 @@ class SplitPasteWindow(QWidget):
         if self._settings_dialog or self._is_exiting or not hwnd or hwnd == int(self.winId()):
             self._set_status("请先选择目标窗口")
             return
-        job = PasteJob(key, text, hwnd, self._config.post_key,
-                       self._config.click_delay_ms, self._config.paste_delay_ms)
+        job = PasteJob(key, text, hwnd, "none" if entry.media else self._config.post_key,
+                       self._config.click_delay_ms, self._config.paste_delay_ms, entry.media)
         self._queue.enqueue(job)
         if self._queue.jobs:
             self._advance_next_target(job.key)
@@ -901,6 +955,9 @@ class SplitPasteWindow(QWidget):
             self._set_status("粘贴按键已发送" if job.text else "已处理空项")
 
     def paste_next_item(self) -> None:
+        if self._history.entries and self._history.entries[0].excel:
+            self._set_status("请在 Excel 网格中单击或拖选要粘贴的范围")
+            return
         if not self._flat_targets:
             self._set_status("没有可粘贴的条目，请先复制文本")
             return
@@ -965,7 +1022,11 @@ class SplitPasteWindow(QWidget):
         if self._syncing_ui:
             return
         self._config.always_on_top = checked
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, checked)
         apply_no_activate_style(int(self.winId()), always_on_top=checked)
+        if not checked:
+            self.raise_()
+            self.activateWindow()
         self._save_current_config()
         self._set_status("窗口已置顶" if checked else "已取消置顶")
 
@@ -1201,6 +1262,19 @@ class SplitPasteWindow(QWidget):
         group.start()
 
 
+def _startup_error(stage: str, detail: str) -> None:
+    message = f"{datetime.now().isoformat(timespec='seconds')} {stage}: {detail}"
+    if sys.stderr:
+        print(message, file=sys.stderr)
+    try:
+        path = get_app_data_dir() / "startup.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(message + "\n")
+    except OSError:
+        pass
+
+
 def run() -> int:
     """Launch the SplitPaste desktop application."""
     set_app_user_model_id("SplitPaste.App")
@@ -1215,15 +1289,21 @@ def run() -> int:
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
         if lock.error() != QLockFile.LockError.LockFailedError:
+            _startup_error('QLockFile.tryLock', str(lock.error()))
             return 1
         client = QLocalSocket()
         client.connectToServer(name)
-        return 0 if client.waitForConnected(1000) else 1
+        if client.waitForConnected(1000):
+            return 0
+        _startup_error("QLocalSocket.connectToServer", client.errorString())
+        return 1
 
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    if not server.listen(name):
-        return 1
+    listening = server.listen(name)
+    if not listening:
+        # The lock still prevents duplicate instances without the wake-up pipe.
+        _startup_error("QLocalServer.listen", server.errorString())
     config = load_config()
     window = SplitPasteWindow(config=config, persist_config=True)
 
@@ -1246,4 +1326,6 @@ def run() -> int:
         window.move(geo.right() - window.width() - 24, geo.top() + 80)
 
     window.show_with_animation()
+    if not listening:
+        window._set_status("单实例唤醒不可用，请从托盘打开 · 详见 startup.log")
     return app.exec()

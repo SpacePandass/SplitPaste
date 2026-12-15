@@ -71,6 +71,8 @@ class AppConfig:
     split_tab: bool = False
     split_newline: bool = True
     custom_delimiters: str = ""
+    custom_enabled: bool = True
+    custom_literal: bool = False
     strip_items: bool = True
     ignore_empty: bool = True
     auto_listen: bool = True
@@ -95,7 +97,8 @@ class AppConfig:
             space=self.split_space,
             tab=self.split_tab,
             newline=self.split_newline,
-            custom_delimiters=self.custom_delimiters,
+            custom_delimiters=self.custom_delimiters if self.custom_enabled else "",
+            custom_literal=self.custom_literal,
             strip_items=self.strip_items,
             ignore_empty=self.ignore_empty,
         )
@@ -127,6 +130,8 @@ class AppConfig:
             split_tab=bool(self.split_tab),
             split_newline=bool(self.split_newline),
             custom_delimiters=str(self.custom_delimiters),
+            custom_enabled=bool(self.custom_enabled),
+            custom_literal=bool(self.custom_literal),
             strip_items=bool(self.strip_items),
             ignore_empty=bool(self.ignore_empty),
             auto_listen=self.auto_listen is True,

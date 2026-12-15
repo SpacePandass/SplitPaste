@@ -149,8 +149,15 @@ class SettingsDialog(QDialog):
         form_split.addRow("默认分隔符：", delim_box)
 
         self.custom_delim_edit = QLineEdit()
-        self.custom_delim_edit.setPlaceholderText("例如：| 或 、/（每个字符均作为分隔符）")
+        self.custom_delim_edit.setPlaceholderText("逐字符可填 |、/，完整匹配可填 || 或 -->")
         form_split.addRow("自定义分隔符：", self.custom_delim_edit)
+        self.chk_custom = ThemeCheckBox("启用自定义分隔符")
+        self.chk_literal = ThemeCheckBox("按完整字符串匹配（默认逐字符）")
+        custom_options = QHBoxLayout()
+        custom_options.addWidget(self.chk_custom)
+        custom_options.addWidget(self.chk_literal)
+        form_split.addRow("", custom_options)
+        self.custom_delim_edit.textEdited.connect(lambda _: self.chk_custom.setChecked(True))
 
         self.chk_strip = ThemeCheckBox("自动去除每条文本首尾空格")
         form_split.addRow("", self.chk_strip)
@@ -264,6 +271,8 @@ class SettingsDialog(QDialog):
         self.chk_import.setChecked(cfg.import_system_history)
         self.chk_newline.setChecked(cfg.split_newline)
         self.custom_delim_edit.setText(cfg.custom_delimiters)
+        self.chk_custom.setChecked(cfg.custom_enabled)
+        self.chk_literal.setChecked(cfg.custom_literal)
         self.chk_strip.setChecked(cfg.strip_items)
         self.chk_ignore_empty.setChecked(cfg.ignore_empty)
         self.chk_auto_listen.setChecked(cfg.auto_listen)
@@ -335,6 +344,8 @@ class SettingsDialog(QDialog):
             import_system_history=self.chk_import.isChecked(),
             split_newline=self.chk_newline.isChecked(),
             custom_delimiters=self.custom_delim_edit.text(),
+            custom_enabled=self.chk_custom.isChecked(),
+            custom_literal=self.chk_literal.isChecked(),
             strip_items=self.chk_strip.isChecked(),
             ignore_empty=self.chk_ignore_empty.isChecked(),
             auto_listen=self.chk_auto_listen.isChecked(),
