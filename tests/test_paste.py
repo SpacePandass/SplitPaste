@@ -15,6 +15,11 @@ from splitpaste.config import AppConfig, save_config, load_config
 from splitpaste.styles import THEMES
 
 
+@pytest.fixture(autouse=True)
+def user_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+
 @pytest.fixture(scope="module")
 def qt():
     import gc
@@ -183,7 +188,8 @@ def test_second_launch_wakes_window(tmp_path):
     code = """
 from splitpaste import app
 import sys
-app.load_config = lambda: app.AppConfig(auto_listen=False, enable_hotkeys=False)
+app.migrate_legacy_data = lambda: []
+app.load_config = lambda **kwargs: app.AppConfig(auto_listen=False, enable_hotkeys=False)
 app.SplitPasteWindow._setup_tray = lambda self: None
 app.SplitPasteWindow._connect_clipboard = lambda self: None
 app.SplitPasteWindow._save_current_config = lambda self: None
@@ -198,7 +204,7 @@ def show(self):
 app.SplitPasteWindow.show_with_animation = show
 sys.exit(app.run())
 """
-    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), QT_QPA_PLATFORM="offscreen")
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), APPDATA=str(tmp_path), QT_QPA_PLATFORM="offscreen")
     command = [sys.executable, "-B", "-c", code]
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as first:
         assert first.stdout.readline().strip() == "ready"
@@ -379,9 +385,9 @@ def test_custom_delimiter_settings_and_toggle(window, qt, tmp_path):
     window._apply_config_to_ui()
     window.add_clipboard_text("A|B||C,D")
     assert list(window._target_texts.values()) == ["A|B", "C", "D"]
-    window.btn_custom.click()
+    window.custom_buttons["||"].click()
     assert list(window._target_texts.values()) == ["A|B||C", "D"]
-    window.btn_custom.click()
+    window.custom_buttons["||"].click()
     assert list(window._target_texts.values()) == ["A|B", "C", "D"]
     dialog.deleteLater()
 
@@ -446,7 +452,8 @@ class Denied(app.QLocalServer):
         return "access denied"
 app.QLocalServer = Denied
 app.get_app_data_dir = lambda: Path(sys.argv[1])
-app.load_config = lambda: app.AppConfig(auto_listen=False, enable_hotkeys=False)
+app.migrate_legacy_data = lambda: []
+app.load_config = lambda **kwargs: app.AppConfig(auto_listen=False, enable_hotkeys=False)
 app.SplitPasteWindow._setup_tray = lambda self: None
 app.SplitPasteWindow._connect_clipboard = lambda self: None
 app.SplitPasteWindow._save_current_config = lambda self: None
@@ -456,7 +463,7 @@ def show(self):
 app.SplitPasteWindow.show_with_animation = show
 sys.exit(app.run())
 """
-    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), QT_QPA_PLATFORM="offscreen")
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), APPDATA=str(tmp_path), QT_QPA_PLATFORM="offscreen")
     result = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)],
                             env=env, capture_output=True, timeout=12, check=True)
     assert b"started" in result.stdout
@@ -476,3 +483,131 @@ def test_unpin_allows_taskbar_activation(window, monkeypatch):
         assert ex & win_input.WS_EX_APPWINDOW
         assert bool(ex & win_input.WS_EX_NOACTIVATE) == pinned
         assert bool(ex & win_input.WS_EX_TOPMOST) == pinned
+
+
+def test_right_click_feedback_without_paste(window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    entry = window.add_clipboard_text("a,b")
+    card = window._card_buttons[entry.entry_id, 0]
+    assert "左键粘贴" in card.toolTip() and "右键" in card.toolTip()
+    QTest.mouseClick(card, Qt.RightButton)
+    assert entry.pasted_indices == {0}
+    assert "手动标记" in window.status_label.text()
+    assert "未执行粘贴" in window.status_label.text()
+    QTest.mouseClick(card, Qt.RightButton)
+    assert not entry.pasted_indices and "已取消" in window.status_label.text()
+    assert not window._queue.jobs
+    win_input.send_paste.assert_not_called()
+    app.QApplication.clipboard().setText.assert_not_called()
+
+
+def test_import_preview_and_save(qt, monkeypatch, tmp_path):
+    from pathlib import Path
+    from splitpaste import settings_dialog, themes
+    source = Path(__file__).parents[1] / "assets" / "jade-coast.json"
+    dialog = app.SettingsDialog(AppConfig())
+    monkeypatch.setattr(settings_dialog.QFileDialog, "getOpenFileName", lambda *a: (str(source), ""))
+    dialog._import_theme()
+    assert dialog.theme_combo.currentData() == "jade_coast"
+    assert "#006E67" in dialog.styleSheet()
+    assert dialog.result_config().theme == "light"
+    dialog._on_save()
+    save_config(dialog.result_config())
+    assert load_config().theme == "jade_coast"
+    dialog.deleteLater()
+    qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "empty"))
+    themes.reload_themes()
+
+
+def test_multiple_delimiters_editor_toggle_and_remove(window, qt, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog = app.SettingsDialog(window._config)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.show()
+    for token in ("|", "||", "-->", "*", "|"):
+        dialog.custom_delim_edit.setText(token)
+        QTest.keyClick(dialog.custom_delim_edit, Qt.Key_Return)
+        assert dialog.isVisible()
+    assert dialog.delimiter_list.count() == 4
+    dialog.delimiter_list.setCurrentRow(3)
+    dialog._remove_delimiter()
+    dialog.chk_literal.setChecked(False)
+    dialog.custom_delim_edit.setText("、/")
+    dialog._add_delimiters()
+    dialog.text_limit_spin.setValue(9000)
+    dialog._on_save()
+    save_config(dialog.result_config())
+    window._config = load_config()
+    window._apply_config_to_ui()
+    assert window._config.text_limit == 9000
+    assert list(window.custom_buttons) == ["|", "||", "-->", "、", "/"]
+    window.add_clipboard_text("a||b|c-->d、e/f")
+    assert list(window._target_texts.values()) == list("abcdef")
+    window.custom_buttons["|"].click()
+    assert list(window._target_texts.values()) == ["a", "b|c", "d", "e", "f"]
+    save_config(window._config)
+    assert load_config().delimiter_states() == {"|": False, "||": True, "-->": True, "、": True, "/": True}
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("excel_source", [False, True])
+def test_large_text_one_card_exact_paste(window, monkeypatch, excel_source):
+    from splitpaste import splitter
+    monkeypatch.setattr(app.excel, "parse_cells", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(splitter, "build_delimiter_pattern", Mock(side_effect=AssertionError))
+    raw = "  001,\t你好\r\n" * 100000 + "  "
+    entry = window.add_clipboard_text(raw, is_excel=excel_source)
+    window.btn_tab.click()
+    assert len(window._card_buttons) == 1
+    card = window._card_buttons[entry.entry_id, 0]
+    assert len(card.toolTip()) < 600
+    assert card.full_text is raw
+    window.paste_next_item()
+    app.QApplication.clipboard().setText.assert_called_once_with(raw)
+    window._queue._step()
+    win_input.send_paste.assert_called_once()
+
+
+def test_dense_text_protection_and_page_navigation(window, qt):
+    from PySide6.QtCore import QTimer
+    raw = "test, " * 900
+    window.add_clipboard_text(raw)
+    assert list(window._target_texts.values()) == [raw]
+    pages = []
+    def inspect():
+        dialog = qt.activeModalWidget()
+        viewer = dialog.findChild(app.QPlainTextEdit)
+        pages.append(viewer.toPlainText())
+        next(b for b in dialog.findChildren(app.QPushButton) if b.text() == "下一页").click()
+        pages.append(viewer.toPlainText())
+        dialog.reject()
+    QTimer.singleShot(0, inspect)
+    window._view_raw(raw)
+    assert pages == [raw[:4096], raw[4096:]]
+
+
+def test_theme_guide_folder_and_export(qt, tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from splitpaste import settings_dialog
+    dialog = app.SettingsDialog(AppConfig())
+    opened = Mock(return_value=True)
+    monkeypatch.setattr(settings_dialog.QDesktopServices, "openUrl", opened)
+    dialog._open_theme_folder()
+    from pathlib import Path
+    assert Path(opened.call_args.args[0].toLocalFile()) == tmp_path / "SplitPaste" / "themes"
+    output = tmp_path / "example.json"
+    monkeypatch.setattr(settings_dialog.QFileDialog, "getSaveFileName", lambda *a: (str(output), ""))
+    texts = []
+    def inspect():
+        guide = qt.activeModalWidget()
+        texts.append(guide.findChild(settings_dialog.QTextBrowser).toPlainText())
+        next(b for b in guide.findChildren(app.QPushButton) if "另存示例" in b.text()).click()
+        guide.reject()
+    QTimer.singleShot(0, inspect)
+    dialog._show_theme_import()
+    assert "色板字段" in texts[0] and "jade_coast" in texts[0]
+    assert output.read_bytes() == (Path(__file__).parents[1] / "assets/jade-coast.json").read_bytes()
+    dialog.deleteLater()

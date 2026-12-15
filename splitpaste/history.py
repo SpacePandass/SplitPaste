@@ -9,10 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 from splitpaste.media import Media
-from splitpaste.config import get_app_data_dir, write_json
-from splitpaste.splitter import SplitOptions, split_text
-
-DEFAULT_HISTORY_PATH = get_app_data_dir() / "history.json"
+from splitpaste.storage import get_app_data_dir, write_json
+from splitpaste.splitter import SplitOptions, try_split_text
 
 
 @dataclass
@@ -27,10 +25,15 @@ class HistoryEntry:
     excel: bool = False
     media: Media | None = None
 
-    def split_items(self, options: SplitOptions) -> list[str]:
+    def use_grid(self, options: SplitOptions) -> bool:
+        return self.excel and len(self.raw_text) <= options.text_limit
+
+    def split_items(self, options: SplitOptions) -> list[str] | None:
+        if self.use_grid(options):
+            return []
         if self.media:
             return [self.media.label]
-        return split_text(self.raw_text, options)
+        return try_split_text(self.raw_text, options)
 
 
 class ClipboardHistory:
@@ -45,7 +48,7 @@ class ClipboardHistory:
 
         If an identical raw_text already exists, move it to the top and refresh its timestamp.
         """
-        if not text or (not excel and not text.strip()):
+        if not text or (not excel and text.isspace()):
             return None
 
         time_str = created_at or datetime.now().strftime("%H:%M:%S")
@@ -108,7 +111,7 @@ class ClipboardHistory:
                     used += size
 
     def save(self, path: Path | None = None) -> None:
-        target = path or DEFAULT_HISTORY_PATH
+        target = path or get_app_data_dir() / "history.json"
         payload = [
             {
                 "entry_id": e.entry_id,
@@ -122,7 +125,7 @@ class ClipboardHistory:
         write_json(target, payload)
 
     def load(self, path: Path | None = None) -> None:
-        target = path or DEFAULT_HISTORY_PATH
+        target = path or get_app_data_dir() / "history.json"
         if not target.exists():
             return
         try:
@@ -135,7 +138,7 @@ class ClipboardHistory:
                     continue
                 text = item.get("raw_text")
                 excel = item.get("excel") is True
-                if not isinstance(text, str) or not text or (not excel and not text.strip()):
+                if not isinstance(text, str) or not text or (not excel and text.isspace()):
                     continue
                 loaded.append(
                     HistoryEntry(
