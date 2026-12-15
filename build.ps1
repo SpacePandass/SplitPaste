@@ -1,18 +1,18 @@
 # Build script for SplitPaste Windows executable (Win10/Win11 x64)
 # Usage: .\build.ps1
 
+param(
+    [string]$OutputDir = (Join-Path $PSScriptRoot "dist"),
+    [string]$PythonExe = "python"
+)
+
 $ErrorActionPreference = "Stop"
 
-$PythonExe = "D:\develop\python\envs\pypaste\python.exe"
-if (-not (Test-Path $PythonExe)) {
-    $PythonExe = "python"
-} else {
-    # Ensure conda Library\bin is on PATH so PyInstaller bundles ffi-8.dll and other runtime DLLs
-    $CondaEnvDir = Split-Path -Parent $PythonExe
-    $CondaLibBin = Join-Path $CondaEnvDir "Library\bin"
-    if (Test-Path $CondaLibBin) {
-        $env:PATH = "$CondaLibBin;$CondaEnvDir;$env:PATH"
-    }
+$CondaEnvDir = & $PythonExe -c "import sys; print(sys.prefix)"
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve Python environment" }
+$CondaLibBin = Join-Path $CondaEnvDir "Library\bin"
+if (Test-Path $CondaLibBin) {
+    $env:PATH = "$CondaLibBin;$CondaEnvDir;$env:PATH"
 }
 
 Write-Host "Building SplitPaste.exe using $PythonExe ..." -ForegroundColor Cyan
@@ -20,15 +20,18 @@ Write-Host "Building SplitPaste.exe using $PythonExe ..." -ForegroundColor Cyan
 $IconPath = Join-Path $PSScriptRoot "assets\SplitPaste.ico"
 $EntryScript = Join-Path $PSScriptRoot "main.py"
 
-$Args = @(
+$BuildArgs = @(
     "-m", "PyInstaller",
+    "--distpath", $OutputDir,
     "--noconfirm",
     "--clean",
     "--noconsole",
     "--onefile",
     "--name", "SplitPaste",
+    "--version-file", (Join-Path $PSScriptRoot "assets\version.txt"),
+    "--add-data", "$(Join-Path $PSScriptRoot 'README.md');.",
+    "--add-data", "$(Join-Path $PSScriptRoot 'assets\jade-coast.json');assets",
     "--collect-submodules", "winrt",
-    "--exclude-module", "PySide6.QtNetwork",
     "--exclude-module", "PySide6.QtQml",
     "--exclude-module", "PySide6.QtQuick",
     "--exclude-module", "PySide6.QtQuickWidgets",
@@ -47,16 +50,16 @@ $Args = @(
 )
 
 if (Test-Path $IconPath) {
-    $Args += @("--icon", $IconPath)
+    $BuildArgs += @("--icon", $IconPath)
 }
 
-$Args += $EntryScript
+$BuildArgs += $EntryScript
 
-& $PythonExe @Args
+& $PythonExe @BuildArgs
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed with exit code $LASTEXITCODE"
 }
 
-$OutExe = Join-Path $PSScriptRoot "dist\SplitPaste.exe"
+$OutExe = Join-Path $OutputDir "SplitPaste.exe"
 $SizeMB = [math]::Round((Get-Item $OutExe).Length / 1MB, 2)
 Write-Host "Build succeeded: $OutExe ($SizeMB MB)" -ForegroundColor Green

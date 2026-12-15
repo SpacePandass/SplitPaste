@@ -9,7 +9,10 @@ from ctypes import wintypes
 IS_WINDOWS = sys.platform == "win32"
 
 # Window style constants
+GWL_STYLE = -16
 GWL_EXSTYLE = -20
+WS_MINIMIZEBOX = 0x00020000
+WS_SYSMENU = 0x00080000
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
@@ -158,17 +161,20 @@ def set_app_user_model_id(app_id: str = "SplitPaste.App") -> None:
 
 
 def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
-    """Apply WS_EX_NOACTIVATE (and optional topmost) while keeping the taskbar icon."""
+    """Allow taskbar activation when unpinned. Mouse clicks use WM_MOUSEACTIVATE."""
     if not IS_WINDOWS or not hwnd:
         return
 
+    # Frameless Qt windows omit the minimize command used by Explorer.
+    style = _GetWindowLongPtr(hwnd, GWL_STYLE)
+    _SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_SYSMENU | WS_MINIMIZEBOX)
     ex_style = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
     ex_style &= ~WS_EX_TOOLWINDOW
-    ex_style |= WS_EX_NOACTIVATE | WS_EX_APPWINDOW
+    ex_style |= WS_EX_APPWINDOW
     if always_on_top:
-        ex_style |= WS_EX_TOPMOST
+        ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE
     else:
-        ex_style &= ~WS_EX_TOPMOST
+        ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
 
     _SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style)
     insert_after = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST

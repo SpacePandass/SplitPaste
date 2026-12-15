@@ -106,3 +106,14 @@ def test_atomic_write_failure_keeps_old_file(tmp_path, monkeypatch):
         save_config(AppConfig(), path)
     assert path.read_text() == "{}"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_legacy_delimiters_and_limits():
+    assert AppConfig(custom_delimiters="|/").delimiter_states() == {"|": True, "/": True}
+    assert AppConfig(custom_delimiters="||", custom_literal=True, custom_enabled=False).delimiter_states() == {"||": False}
+    opts = SplitOptions(text_limit=5)
+    assert split_text(" a,b ", opts) == ["a", "b"]
+    assert split_text("  a,b ", opts) == ["  a,b "]
+    assert len(split_text(",".join(["a"] * 300))) == 300
+    dense = ",".join(["a"] * 301)
+    assert split_text(dense) == [dense]

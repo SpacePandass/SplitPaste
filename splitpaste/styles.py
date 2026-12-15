@@ -3,25 +3,7 @@
 from string import Template
 
 from splitpaste.appearance import Appearance, relative_luminance
-
-_LIGHT = dict(
-    canvas="#F5F6FA", panel="#FFFFFF", ink="#20243A", muted="#586176", edge="#DDE1ED",
-    hover="#EBEDF6", accent="#5545D9", strong="#4334B9", pressed="#332598", on="#FFFFFF",
-    tint="#EEEBFF", outline="#9388F4", active="#4736BC", done="#08745D", mint="#DDF7F0",
-    danger="#BC344B", rose="#FFE6EB", scroll="#B8BED1", queued="#92500A", waiting="#FFF2D6",
-)
-_DARK = dict(
-    canvas="#141622", panel="#1F2232", ink="#F2F3FC", muted="#ACB3CA", edge="#353A51",
-    hover="#2A2E44", accent="#ABA1FF", strong="#BEB6FF", pressed="#9184FA", on="#171432",
-    tint="#332E59", outline="#8376DE", active="#C8C0FF", done="#6CE4C1", mint="#183D39",
-    danger="#FF9CAD", rose="#482736", scroll="#545B79", queued="#FFD185", waiting="#45351E",
-)
-
-
-THEMES = {
-    "light": ("白色主题 (Light)", _LIGHT),
-    "dark": ("深色主题 (Dark)", _DARK),
-}
+from splitpaste.themes import BUILTINS, CUSTOM_THEME, is_islands, palette as theme_palette
 
 
 def contrast_ratio(first: str, second: str) -> float:
@@ -39,10 +21,11 @@ def readable_text(preferred: str, *backgrounds: str) -> str:
 
 
 def palette(theme: str, appearance=None) -> dict[str, str]:
-    if theme != 'custom':
-        return THEMES.get(theme, THEMES['light'])[1]
+    if theme != CUSTOM_THEME:
+        return theme_palette(theme)
     appearance = Appearance.from_value(appearance)
-    colors = dict(_DARK if appearance.dark_base else _LIGHT)
+    base = 'dark' if appearance.dark_base else 'light'
+    colors = dict(BUILTINS[base][1])
     if appearance.dark_base:
         colors.update(edge='#727A96', outline='#B2A7FC')
     else:
@@ -60,14 +43,13 @@ def palette(theme: str, appearance=None) -> dict[str, str]:
         colors[role] = readable_text(appearance.font_color, *(colors[surface] for surface in surfaces))
     return colors
 
-
 _QSS = Template("""
 QLabel, QPushButton, QDialog, QCheckBox, QTabBar, QComboBox, QLineEdit, QSpinBox, QMenu {
     font-family: "Microsoft YaHei UI", "Segoe UI";
     font-size: 12px;
     color: $ink;
 }
-QWidget#RootContainer, QDialog#SettingsDialog { background: $canvas; }
+QWidget#RootContainer, QDialog#SettingsDialog, QDialog#ThemeImportDialog { background: $canvas; }
 QWidget#RootContainer { border: 1px solid $edge; border-radius: 13px; }
 QFrame#HeaderBar {
     background: $panel; border: 1px solid $edge;
@@ -127,10 +109,12 @@ QPushButton#ItemCard:pressed { background: $hover; }
 QTabWidget::pane { background: $panel; border: 1px solid $edge; border-radius: 8px; padding: 8px; }
 QTabBar::tab { color: $muted; padding: 8px 12px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $active; border-color: $accent; font-weight: 600; }
-QLineEdit, QComboBox, QSpinBox, QMenu, QComboBox QAbstractItemView {
+QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QMenu, QComboBox QAbstractItemView {
     background: $panel; color: $ink; border: 1px solid $edge; border-radius: 6px;
     selection-background-color: $tint; selection-color: $active; padding: 4px 8px; min-height: 22px;
 }
+QListWidget::item { padding: 3px; }
+QListWidget::item:selected { background: $tint; color: $active; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: $accent; }
 QLineEdit:disabled { background: $canvas; color: $muted; }
 QCheckBox { spacing: 6px; }
@@ -170,15 +154,28 @@ QPushButton#ItemCard[state="next"], QPushButton#ItemCard:hover { border-color: $
 QPushButton#ItemCard[state="pasted"]:pressed, QPushButton#ItemCard[state="pending"]:pressed,
 QPushButton#ItemCard[state="next"]:pressed { background: $hover; color: $ink; }
 QPushButton#SecondaryActionBtn:disabled { background: $canvas; color: $muted; border: 1px dashed $edge; }
+QListWidget, QTextBrowser { background: $panel; color: $ink; border: 1px solid $edge; }
+QListWidget::item:selected { background: $tint; color: $active; }
+""")
+
+_ISLAND_RULES = Template("""
+QFrame#HeaderBar { background: $canvas; border-color: transparent; }
+QFrame#HistoryGroup, QTabWidget::pane {
+    background: $panel; border: 1px solid transparent; border-radius: 15px;
+}
+QPushButton#ItemCard { border-radius: 10px; }
 """)
 
 
 def get_stylesheet(theme: str, appearance=None) -> str:
     colors = palette(theme, appearance)
     rules = _QSS.substitute(colors)
-    if theme == 'custom':
-        base = _DARK if Appearance.from_value(appearance).dark_base else _LIGHT
+    if theme == CUSTOM_THEME:
+        base_theme = 'dark' if Appearance.from_value(appearance).dark_base else 'light'
+        base = BUILTINS[base_theme][1]
         rules += _CUSTOM_QSS.substitute(colors, done_border=base['done'], queued_border=base['queued'])
+    elif is_islands(theme):
+        rules += _ISLAND_RULES.substitute(colors)
     return rules
 
 
