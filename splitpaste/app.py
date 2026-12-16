@@ -50,10 +50,11 @@ from PySide6.QtWidgets import (
 )
 
 from splitpaste.config import AppConfig, load_config, save_config
+from splitpaste.background import BackgroundWidget
 from splitpaste.edge_dock import EdgeDock, clamp_position, drag_target, left_button_held
 from splitpaste.storage import get_app_data_dir, legacy_history_marker, migrate_legacy_data, read_legacy_history, write_json
 from splitpaste.ocr_pack import trust_available
-from splitpaste.themes import reload_themes
+from splitpaste.themes import CUSTOM_THEME, builtin_appearance, reload_themes
 from splitpaste import __version__, excel, ocr, win_input
 from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
@@ -236,7 +237,7 @@ class SplitPasteWindow(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        self.root_container = QWidget(self)
+        self.root_container = BackgroundWidget(self)
         self.root_container.setObjectName("RootContainer")
         outer.addWidget(self.root_container)
 
@@ -521,8 +522,10 @@ class SplitPasteWindow(QWidget):
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
-            self.setStyleSheet(get_stylesheet(self._config.theme))
-            colors = palette(self._config.theme)
+            appearance = self._config.appearance_for('main') if self._config.theme == CUSTOM_THEME else builtin_appearance(self._config.theme)
+            self.root_container.set_appearance(appearance)
+            self.setStyleSheet(get_stylesheet(self._config.theme, appearance))
+            colors = palette(self._config.theme, appearance)
             self._edge.set_color(colors["muted"])
             for name, button in self._toolbar.items():
                 button.setIcon(glyph(name, colors["muted"], colors["done" if name == "listen" else "active"]))
@@ -532,7 +535,7 @@ class SplitPasteWindow(QWidget):
                 "next": glyph("paste", colors["active"]),
                 "pending": glyph("pending", colors["queued"]),
             }
-            self.next_btn.setIcon(glyph("paste", colors["ink"] if "action" in colors else colors["on"]))
+            self.next_btn.setIcon(glyph("paste", colors["on"]))
             self.read_btn.setIcon(glyph("read", colors["muted"]))
             self._edge.set_opacity(self._config.opacity)
             self._edge.set_click_to_open(self._config.edge_click_to_open)
@@ -652,6 +655,7 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先核对待确认项，再更改设置")
             return
         dialog = SettingsDialog(self._config, parent=None)
+        dialog.main_preview.set_target_size(self.size())
         dialog.setWindowIcon(self.windowIcon())
         if edit_custom:
             dialog.tabs.setCurrentIndex(1)
@@ -1145,6 +1149,7 @@ class SplitPasteWindow(QWidget):
         self._set_status("已更新拆分规则，超限文本保留原文")
 
     def _rebuild_history_view(self) -> None:
+        colors = palette(self._config.theme, self._config.appearance_for('main'))
         self._prune_ocr_jobs()
         self._raw_ids = set()
         self._flat_targets.clear()
@@ -1274,7 +1279,7 @@ class SplitPasteWindow(QWidget):
                 header_text += f" · {preview_raw}"
 
             toggle_btn = QPushButton(header_text.replace("&", "&&"), group_frame)
-            toggle_btn.setIcon(glyph("right" if entry.collapsed else "down", palette(self._config.theme)["muted"]))
+            toggle_btn.setIcon(glyph("right" if entry.collapsed else "down", colors["muted"]))
             toggle_btn.setIconSize(QSize(14, 14))
             toggle_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             toggle_btn.setObjectName("GroupToggleBtn")
@@ -1334,7 +1339,7 @@ class SplitPasteWindow(QWidget):
                     hint.setWordWrap(True)
                     hint.setToolTip(excel.PREVIEW_NOTICE if self._config.excel_preview else excel.OVERWRITE_NOTICE)
                     group_layout.addWidget(hint)
-                    grid = excel.ExcelGrid(rows, palette(self._config.theme), group_frame, preview=self._config.excel_preview)
+                    grid = excel.ExcelGrid(rows, colors, group_frame, preview=self._config.excel_preview)
                     grid.selection_hint.connect(self._set_status)
                     grid.selected_cells.connect(self._paste_excel)
                     group_layout.addWidget(grid)

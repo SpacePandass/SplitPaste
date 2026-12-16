@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from splitpaste import config, storage, themes
+from splitpaste.appearance import Appearance
 from splitpaste.history import ClipboardHistory
 from splitpaste.styles import get_stylesheet
 
@@ -27,26 +28,32 @@ def test_migrate_and_move_exe(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(old / "SplitPaste.exe"))
     source = old / "settings.json"
-    config.save_config(config.AppConfig(theme="dark", persist_history=True), source)
+    legacy_config = config.AppConfig(theme="custom", persist_history=True, custom_shared=False,
+                                     main_appearance=Appearance(font_color="#123456"),
+                                     settings_appearance=Appearance(font_color="#abcdef"))
+    config.save_config(legacy_config, source)
     history = ClipboardHistory()
     history.add("old")
     history.save(old / "history.json")
     assert not storage.migrate_legacy_data()
     assert storage.get_app_data_dir() == tmp_path / "roaming" / "SplitPaste"
-    assert config.load_config().theme == "dark"
-    assert not config.load_config().persist_history
-    assert not config.load_config().import_system_history
+    migrated = config.load_config()
+    assert migrated.theme == "custom"
+    assert migrated.appearance_for("main").font_color == "#123456"
+    assert migrated.appearance_for("settings").font_color == "#abcdef"
+    assert not migrated.persist_history
+    assert not migrated.import_system_history
     probe = ClipboardHistory()
     probe.load()
     assert probe.entries == []
     assert storage.read_legacy_history(old / "history.json", 50)[0]["raw_text"] == "old"
-    config.save_config(config.AppConfig(theme="azur"))
-    assert config.load_config(source).theme == "dark"
+    config.save_config(config.AppConfig(theme="dark"))
+    assert config.load_config(source).theme == "custom"
     history.add("new")
     history.save()
     assert not storage.migrate_legacy_data()
     monkeypatch.setattr(sys, "executable", str(tmp_path / "moved" / "SplitPaste.exe"))
-    assert config.load_config().theme == "azur"
+    assert config.load_config().theme == "dark"
     history.load()
     assert [item.raw_text for item in history.entries] == ["new", "old"]
     assert sorted(p.name for p in old.iterdir()) == ["history.json", "settings.json"]
@@ -89,7 +96,7 @@ def test_reload_and_fallback():
 
 
 @pytest.mark.parametrize("bad", [
-    {"id": "../bad"}, {"id": "light"}, {"name": ""}, {"variant": "unknown"},
+    {"id": "../bad"}, {"id": "light"}, {"id": "custom"}, {"name": ""}, {"variant": "unknown"},
     {"palette": {"ink": "#FFFFFF"}}, {"color": "#fff; background: url(x)"},
 ])
 def test_invalid_theme_not_installed(tmp_path, bad):
@@ -103,3 +110,28 @@ def test_invalid_theme_not_installed(tmp_path, bad):
     with pytest.raises(ValueError):
         themes.import_theme(source)
     assert not list((storage.get_app_data_dir() / "themes").glob("*.json"))
+
+
+def test_builtin_image_themes_assets_contrast_and_styles():
+    from splitpaste.styles import contrast_ratio
+
+    pairs = (
+        ("ink", "panel"), ("ink", "canvas"), ("ink", "hover"),
+        ("muted", "panel"), ("muted", "canvas"),
+        ("active", "tint"), ("done", "mint"), ("queued", "waiting"), ("danger", "rose"),
+        ("on", "accent"), ("on", "strong"), ("on", "pressed"),
+    )
+    presets = [key for key in themes.BUILTINS if key not in ("light", "dark")]
+    assert len(presets) == 15
+    for key in presets:
+        colors = themes.palette(key)
+        appearance = themes.builtin_appearance(key)
+        assert appearance is not None
+        assert Path(appearance.image_path).is_file(), f"Missing asset for {key}"
+        assert 0.5 <= appearance.control_opacity < 1.0
+        for fg, bg in pairs:
+            assert contrast_ratio(colors[fg], colors[bg]) >= 4.5, (key, fg, bg)
+        qss = get_stylesheet(key)
+        assert "rgba(" in qss
+        if themes.is_islands(key):
+            assert "border-radius: 15px" in qss

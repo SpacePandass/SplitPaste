@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from splitpaste.appearance import Appearance
 from splitpaste.splitter import DEFAULT_TEXT_LIMIT, SplitOptions
 from splitpaste.storage import get_app_data_dir, write_json
-from splitpaste.themes import THEMES
+from splitpaste.themes import CUSTOM_THEME, THEMES
 
 
 @dataclass
@@ -17,6 +18,10 @@ class AppConfig:
 
     # Appearance
     theme: str = "light"
+    custom_shared: bool = True
+    custom_independent_initialized: bool = False
+    main_appearance: Appearance = field(default_factory=Appearance)
+    settings_appearance: Appearance = field(default_factory=Appearance)
     opacity: float = 1.0  # 0.5 ~ 1.0
     always_on_top: bool = True
     remember_position: bool = True
@@ -80,7 +85,8 @@ class AppConfig:
 
     def sanitized(self) -> AppConfig:
         """Clamp numeric and enum fields to safe ranges."""
-        theme = self.theme if isinstance(self.theme, str) and self.theme in THEMES else "light"
+        valid_theme = isinstance(self.theme, str) and (self.theme in THEMES or self.theme == CUSTOM_THEME)
+        theme = self.theme if valid_theme else "light"
         opacity = min(1.0, max(0.5, float(self.opacity)))
         close_action = self.close_action if self.close_action in ("minimize", "exit") else "minimize"
         ocr_engine = self.ocr_engine if self.ocr_engine in ("off", "rapidocr", "windows") else "off"
@@ -93,6 +99,10 @@ class AppConfig:
         height = max(300, int(self.window_height))
         return AppConfig(
             theme=theme,
+            custom_shared=self.custom_shared is True,
+            custom_independent_initialized=self.custom_independent_initialized is True or self.custom_shared is False,
+            main_appearance=Appearance.from_value(self.main_appearance),
+            settings_appearance=Appearance.from_value(self.settings_appearance),
             opacity=opacity,
             always_on_top=bool(self.always_on_top),
             remember_position=bool(self.remember_position),
@@ -127,6 +137,10 @@ class AppConfig:
             hotkey_paste_next=str(self.hotkey_paste_next).strip() or "Ctrl+Alt+V",
             hotkey_split_clip=str(self.hotkey_split_clip).strip() or "Ctrl+Alt+S",
         )
+
+    def appearance_for(self, window: str) -> Appearance:
+        value = self.main_appearance if self.custom_shared or window == 'main' else self.settings_appearance
+        return Appearance.from_value(value)
 
 
 def load_config(path: Path | None = None, *, notices: list[str] | None = None) -> AppConfig:

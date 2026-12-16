@@ -239,6 +239,7 @@ Desktop.ini
 # Local user config & runtime files
 settings.json
 history.json
+backgrounds/
 *.bak
 *.tmp
 logs/

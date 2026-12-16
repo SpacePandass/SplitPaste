@@ -2,7 +2,46 @@
 
 from string import Template
 
-from splitpaste.themes import THEMES, is_islands, palette
+from splitpaste.appearance import Appearance, relative_luminance
+from splitpaste.themes import BUILTINS, CUSTOM_THEME, builtin_appearance, is_islands, palette as theme_palette
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    dark, light = sorted((relative_luminance(first), relative_luminance(second)))
+    return (light + .05) / (dark + .05)
+
+
+def readable_text(preferred: str, *backgrounds: str) -> str:
+    def minimum_contrast(color):
+        return min(contrast_ratio(color, background) for background in backgrounds)
+
+    if minimum_contrast(preferred) >= 4.5:
+        return preferred
+    return max(('#000000', '#FFFFFF'), key=minimum_contrast)
+
+
+def palette(theme: str, appearance=None) -> dict[str, str]:
+    if theme != CUSTOM_THEME:
+        return theme_palette(theme)
+    appearance = Appearance.from_value(appearance)
+    base = 'dark' if appearance.dark_base else 'light'
+    colors = dict(BUILTINS[base][1])
+    if appearance.dark_base:
+        colors.update(edge='#727A96', outline='#B2A7FC')
+    else:
+        colors.update(edge='#9098AE', outline='#6957DE')
+    backgrounds = {
+        'ink': ('panel', 'canvas', 'hover'),
+        'muted': ('panel', 'canvas', 'hover'),
+        'active': ('tint', 'panel'),
+        'done': ('mint',),
+        'queued': ('waiting',),
+        'danger': ('rose',),
+        'on': ('accent', 'strong', 'pressed'),
+    }
+    for role, surfaces in backgrounds.items():
+        colors[role] = readable_text(appearance.font_color, *(colors[surface] for surface in surfaces))
+    return colors
 
 _QSS = Template("""
 QLabel, QPushButton, QDialog, QCheckBox, QTabBar, QComboBox, QLineEdit, QSpinBox, QMenu {
@@ -10,7 +49,7 @@ QLabel, QPushButton, QDialog, QCheckBox, QTabBar, QComboBox, QLineEdit, QSpinBox
     font-size: 12px;
     color: $ink;
 }
-QWidget#RootContainer, QDialog#SettingsDialog { background: $canvas; }
+QWidget#RootContainer, QDialog#SettingsDialog, QDialog#ThemeImportDialog { background: $canvas; }
 QWidget#RootContainer { border: 1px solid $edge; border-radius: 13px; }
 QFrame#HeaderBar {
     background: $panel; border: 1px solid $edge;
@@ -45,6 +84,7 @@ QPushButton#PrimaryActionBtn {
 QPushButton#PrimaryActionBtn:hover { background: $strong; }
 QPushButton#PrimaryActionBtn:pressed { background: $pressed; }
 QScrollArea#ItemsScroll, QWidget#ItemsContainer { background: transparent; border: none; }
+QScrollArea#CustomAppearanceScroll, QWidget#CustomAppearancePage { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 5px; margin: 2px 0px; }
 QScrollBar::handle:vertical { background: $scroll; border-radius: 2px; min-height: 24px; }
 QScrollBar::handle:vertical:hover { background: $muted; }
@@ -99,30 +139,115 @@ QSlider::handle:horizontal { background: $accent; width: 14px; margin: -5px 0; b
 """)
 
 
-_AZUR_RULES = """
-QPushButton#PrimaryActionBtn {
-    background: $action; color: $ink; border: 1px solid $outline; padding: 6px 9px;
+_CUSTOM_QSS = Template("""
+QWidget#RootContainer, QDialog#SettingsDialog { background: transparent; }
+QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab {
+    background: $panel; color: $ink; border-radius: 5px;
 }
-QPushButton#PrimaryActionBtn:hover { background: $hover; border-color: $ink; }
-QPushButton#PrimaryActionBtn:pressed { background: $field; }
-QPushButton#ItemCard { background: $field; }
-QPushButton#ItemCard[state="next"] { background: $selected; border-color: $outline; }
-QTabBar::tab:selected { border-color: $underline; }
-"""
-_ISLAND_RULES = """
+QLabel#SectionLabel { padding: 4px 2px; }
+QLabel#StatusBar, QLabel#HintText { padding: 3px 5px; }
+QTabBar::tab:selected { background: $tint; color: $active; }
+QPushButton#ItemCard { border-color: $edge; }
+QPushButton#ItemCard[state="pasted"] { border-color: $done_border; }
+QPushButton#ItemCard[state="pending"] { border-color: $queued_border; }
+QPushButton#ItemCard[state="next"], QPushButton#ItemCard:hover { border-color: $outline; }
+QPushButton#ItemCard[state="pasted"]:pressed, QPushButton#ItemCard[state="pending"]:pressed,
+QPushButton#ItemCard[state="next"]:pressed { background: $hover; color: $ink; }
+QPushButton#SecondaryActionBtn:disabled { background: $canvas; color: $muted; border: 1px dashed $edge; }
+QListWidget, QTextBrowser { background: $panel; color: $ink; border: 1px solid $edge; }
+QListWidget::item:selected { background: $tint; color: $active; }
+""")
+
+_ISLAND_RULES = Template("""
 QFrame#HeaderBar { background: $canvas; border-color: transparent; }
 QFrame#HistoryGroup, QTabWidget::pane {
     background: $panel; border: 1px solid transparent; border-radius: 15px;
 }
 QPushButton#ItemCard { border-radius: 10px; }
-"""
+""")
 
 
-def get_stylesheet(theme: str) -> str:
-    colors = palette(theme)
+def _rgba(hex_color: str, alpha: int) -> str:
+    r = int(hex_color[1:3], 16)
+    g = int(hex_color[3:5], 16)
+    b = int(hex_color[5:7], 16)
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+_TRANSLUCENT_QSS = Template("""
+QFrame#HeaderBar, QFrame#HistoryGroup, QTabWidget::pane { background: $panel_a; }
+QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab { background: $panel_a; }
+QTabBar::tab:selected { background: $tint_a; }
+QPushButton#PillBtn, QPushButton#PostKeyBtn, QPushButton#SecondaryActionBtn { background: $panel_a; }
+QPushButton#PillBtn:checked, QPushButton#PostKeyBtn:checked { background: $tint_a; }
+QPushButton#PrimaryActionBtn { background: $accent_a; color: $primary_on; }
+QPushButton#PrimaryActionBtn:hover { background: $strong_a; }
+QPushButton#PrimaryActionBtn:pressed { background: $pressed_a; }
+QPushButton#ItemCard { background: $canvas_a; }
+QPushButton#ItemCard[state="next"] { background: $tint_a; }
+QPushButton#ItemCard[state="pasted"] { background: $mint_a; }
+QPushButton#ItemCard[state="pending"] { background: $waiting_a; }
+QPushButton#ItemCard:pressed,
+QPushButton#ItemCard[state="pasted"]:pressed,
+QPushButton#ItemCard[state="pending"]:pressed,
+QPushButton#ItemCard[state="next"]:pressed { background: $hover_a; }
+QPushButton#SecondaryActionBtn:disabled { background: $canvas_a; }
+QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox { background: $panel_a; }
+""")
+
+
+def get_stylesheet(theme: str, appearance=None) -> str:
+    colors = palette(theme, appearance)
     rules = _QSS.substitute(colors)
-    if "action" in colors:
-        rules += Template(_AZUR_RULES).substitute(colors)
-    if is_islands(theme):
-        rules += Template(_ISLAND_RULES).substitute(colors)
+    preset = builtin_appearance(theme) if theme != CUSTOM_THEME else None
+    if theme == CUSTOM_THEME or preset is not None:
+        parsed = Appearance.from_value(appearance) if theme == CUSTOM_THEME else preset
+        base_theme = 'dark' if parsed.dark_base else 'light'
+        base = BUILTINS[base_theme][1]
+        done_border = base['done'] if theme == CUSTOM_THEME else colors['done']
+        queued_border = base['queued'] if theme == CUSTOM_THEME else colors['queued']
+        rules += _CUSTOM_QSS.substitute(colors, done_border=done_border, queued_border=queued_border)
+        if is_islands(theme):
+            rules += _ISLAND_RULES.substitute(colors)
+        alpha = round(parsed.control_opacity * 255)
+        if alpha < 255:
+            rules += _TRANSLUCENT_QSS.substitute(
+                panel_a=_rgba(colors['panel'], alpha),
+                canvas_a=_rgba(colors['canvas'], alpha),
+                hover_a=_rgba(colors['hover'], alpha),
+                tint_a=_rgba(colors['tint'], alpha),
+                mint_a=_rgba(colors['mint'], alpha),
+                waiting_a=_rgba(colors['waiting'], alpha),
+                accent_a=_rgba(colors['accent'], alpha),
+                strong_a=_rgba(colors['strong'], alpha),
+                pressed_a=_rgba(colors['pressed'], alpha),
+                primary_on=colors['on'] if parsed.control_opacity >= 0.5 else colors['ink'],
+            )
+    elif is_islands(theme):
+        rules += _ISLAND_RULES.substitute(colors)
     return rules
+
+
+_CROP_QSS = Template("""
+QDialog#BackgroundCropDialog { background: $canvas; }
+QDialog#BackgroundCropDialog QLabel { color: $ink; }
+QDialog#BackgroundCropDialog QDoubleSpinBox {
+    background: $panel; color: $ink; border: 1px solid $edge; border-radius: 6px;
+    padding: 4px 6px; min-height: 22px; min-width: 80px;
+    selection-background-color: $tint; selection-color: $active;
+}
+QDialog#BackgroundCropDialog QDoubleSpinBox:focus { border-color: $outline; }
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-button,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-button {
+    width: 18px; border: none; background: $hover;
+}
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-button:hover,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-button:hover { background: $tint; }
+QDialog#BackgroundCropDialog QDoubleSpinBox::up-arrow,
+QDialog#BackgroundCropDialog QDoubleSpinBox::down-arrow { image: none; }
+""")
+
+
+def crop_stylesheet(appearance) -> str:
+    colors = palette('custom', appearance)
+    return _QSS.substitute(colors) + _CROP_QSS.substitute(colors)

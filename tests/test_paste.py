@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from splitpaste import app, win_input, paste_queue
 from splitpaste.config import AppConfig, save_config, load_config
-from splitpaste.styles import THEMES
+from splitpaste.themes import THEMES
 
 
 @pytest.fixture(autouse=True)
@@ -609,9 +609,11 @@ def test_windows_icon_sizes_match_qt(qt):
         assert sorted(size.width() for size in icon.availableSizes()) == list(SIZES)
         assert not icon.pixmap(16, 16).isNull()
 
-@pytest.mark.parametrize("key", ["azur", "azur_blue", "islands_azur", "islands_azur_blue"])
-def test_azur_settings_roundtrip(qt, key, tmp_path):
+@pytest.mark.parametrize("key", ["light", "dark"])
+def test_default_theme_settings_roundtrip(qt, key, tmp_path):
     dialog = app.SettingsDialog(AppConfig())
+    from splitpaste import themes
+    assert [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())] == [*themes.BUILTINS, "custom"]
     dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(key))
     assert dialog.styleSheet() == app.get_stylesheet(key)
     dialog._on_save()
@@ -718,7 +720,7 @@ def test_excel_cells_and_history(tmp_path):
     assert [e.excel for e in history.entries] == [True, False]
 
 
-@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("theme", [*THEMES, "custom"])
 def test_excel_grid_layout(qt, theme):
     from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel
     rows = [["A", "B", "12", "1,200.00"]] * 10
@@ -879,6 +881,11 @@ def test_import_preview_and_save(qt, monkeypatch, tmp_path):
     assert dialog.theme_combo.currentData() == "jade_coast"
     assert "#006E67" in dialog.styleSheet()
     assert dialog.result_config().theme == "light"
+    dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData("custom"))
+    assert dialog._paint_appearance is not None
+    dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData("jade_coast"))
+    assert dialog._paint_appearance is None
+    assert "#006E67" in dialog.styleSheet()
     dialog._on_save()
     save_config(dialog.result_config())
     assert load_config().theme == "jade_coast"

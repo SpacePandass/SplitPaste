@@ -2,8 +2,11 @@
 
 from pathlib import Path
 
+import pytest
+
 from splitpaste.config import AppConfig, load_config, save_config
 from splitpaste.splitter import SplitOptions, split_text
+from splitpaste.styles import get_stylesheet
 from splitpaste.win_input import MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
 
 
@@ -61,6 +64,21 @@ def test_config_fallback_on_corrupted_json(tmp_path: Path):
     cfg_file.write_text("{not valid json", encoding="utf-8")
     loaded = load_config(cfg_file)
     assert loaded == AppConfig()
+
+
+@pytest.mark.parametrize("theme", ["azur", "azur_blue", "islands_azur", "islands_azur_blue"])
+def test_removed_theme_falls_back_to_light_without_losing_settings(tmp_path: Path, theme):
+    import json
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"theme": theme, "opacity": 0.85, "post_key": "enter"}), encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.theme == "light"
+    assert loaded.opacity == 0.85
+    assert loaded.post_key == "enter"
+    assert get_stylesheet(theme) == get_stylesheet("light")
+    save_config(loaded, path)
+    assert load_config(path).theme == "light"
 
 
 def test_custom_delimiters_splitting():
