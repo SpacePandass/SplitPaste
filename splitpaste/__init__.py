@@ -1,3 +1,3 @@
 """SplitPaste — Floating always-on-top split-and-paste utility for Windows."""
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
