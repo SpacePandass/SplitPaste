@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+import hashlib
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,7 +43,8 @@ def window(qt, monkeypatch):
     monkeypatch.setattr(app.excel, "is_excel_copy", lambda: False)
     clipboard = Mock()
     clipboard.ownsClipboard.return_value = True
-    clipboard.setText.side_effect = lambda text: setattr(clipboard.text, "return_value", text)
+    clipboard.setMimeData.side_effect = lambda mime: setattr(clipboard.text, "return_value", mime.text())
+    monkeypatch.setattr(app, "clipboard_capture_allowed", lambda: True)
     fake = SimpleNamespace(clipboard=lambda: clipboard)
     for module in (app, paste_queue):
         monkeypatch.setattr(module, "QApplication", fake)
@@ -135,17 +138,41 @@ def test_recognize_image_windows_real_ocr_light_and_dark(qt, dark_mode):
     assert "2026" in outcome.text
 
 
-def test_install_and_remove_rapidocr_zip_pack(tmp_path: Path):
+def _pin_test_zip(monkeypatch, archive):
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+    with zipfile.ZipFile(archive) as zf:
+        files = {name: sha(zf.read(name)) for name in zf.namelist()}
+    monkeypatch.setattr(ocr_pack.ocr_trust, "ARCHIVE_SHA256", {".zip": sha(archive.read_bytes())})
+    monkeypatch.setattr(ocr_pack.ocr_trust, "PACK_FILE_SHA256", files)
+
+
+def test_install_and_remove_rapidocr_zip_pack(tmp_path: Path, monkeypatch):
     archive = tmp_path / "RapidOCR-json.zip"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("RapidOCR-json_v0.2.0/RapidOCR-json.exe", b"stub-exe")
         zf.writestr("RapidOCR-json_v0.2.0/models/ch_PP-OCRv4_det_infer.onnx", b"stub-model")
 
     assert not ocr_pack.is_rapidocr_installed()
+    with pytest.raises(ValueError, match="可信"):
+        ocr_pack.install_rapidocr_archive(archive)
+    _pin_test_zip(monkeypatch, archive)
     installed = ocr_pack.install_rapidocr_archive(archive)
     assert installed.name == "RapidOCR-json.exe"
     assert ocr_pack.is_rapidocr_installed()
     assert ocr_pack.find_rapidocr_exe() == installed
+    assert ocr_pack.verified_rapidocr_exe() == installed
+    changed_file = installed.parent / "models" / "ch_PP-OCRv4_det_infer.onnx"
+    changed_file.write_bytes(b"changed model")
+    with pytest.raises(ValueError, match="SHA-256"):
+        ocr_pack.verified_rapidocr_exe()
+    changed_file.write_bytes(b"stub-model")
+    new_archive = tmp_path / "different.zip"
+    with zipfile.ZipFile(new_archive, "w") as zf:
+        zf.writestr("readme.txt", b"unlisted edition")
+    with pytest.raises(ValueError, match="SHA-256"):
+        ocr_pack.install_rapidocr_archive(new_archive)
+    assert ocr_pack.verified_rapidocr_exe() == installed
 
     ocr_pack.remove_rapidocr_pack()
     assert not ocr_pack.is_rapidocr_installed()
@@ -174,7 +201,10 @@ def test_settings_requires_pack_before_enabling_rapidocr(qt, tmp_path: Path, mon
     # Selecting rapidocr without a pack prompts and reverts to "off".
     rapid_idx = dialog.ocr_engine_combo.findData("rapidocr")
     dialog.ocr_engine_combo.setCurrentIndex(rapid_idx)
-    assert prompts == ["需要先下载识别资源包"]
+    assert not dialog.ocr_engine_combo.model().item(rapid_idx).isEnabled()
+    assert not dialog.ocr_download_btn.isEnabled()
+    assert not dialog.ocr_import_btn.isEnabled()
+    assert prompts == []
     assert dialog._current_ocr_engine() == "off"
 
     # Switching to Windows OCR works without downloading a pack.
@@ -188,16 +218,35 @@ def test_settings_requires_pack_before_enabling_rapidocr(qt, tmp_path: Path, mon
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("RapidOCR-json/RapidOCR-json.exe", b"stub")
         zf.writestr("RapidOCR-json/models/ppocr_keys_v1.txt", b"a\n")
+    _pin_test_zip(monkeypatch, archive)
     ocr_pack.install_rapidocr_archive(archive)
 
     dialog2 = SettingsDialog(AppConfig())
     dialog2.ocr_engine_combo.setCurrentIndex(dialog2.ocr_engine_combo.findData("rapidocr"))
     assert dialog2._current_ocr_engine() == "rapidocr"
+    dialog2.chk_auto_ocr.setChecked(True)
     dialog2._on_save()
     cfg = dialog2.result_config()
     assert cfg.ocr_engine == "rapidocr"
     assert cfg.ocr_clipboard_image is True
     dialog2.deleteLater()
+
+
+def test_rapidocr_timeout_reaps_a_mock_helper(tmp_path: Path, monkeypatch):
+    runner = ocr.RapidOcrRunner()
+    released = threading.Event()
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.kill.side_effect = released.set
+    monkeypatch.setattr(ocr, "verified_rapidocr_exe", lambda cancel: tmp_path / "mock.exe")
+    monkeypatch.setattr(ocr, "OCR_TIMEOUT_SECONDS", 0.03)
+    monkeypatch.setattr(ocr.subprocess, "Popen", Mock(return_value=proc))
+    monkeypatch.setattr(runner, "_exchange", lambda *args: released.wait(1))
+    image = QImage(32, 32, QImage.Format.Format_ARGB32)
+    image.fill(0xFFFFFFFF)
+    assert "超时" in runner.recognize(image).error
+    proc.kill.assert_called_once()
+    proc.wait.assert_called_once_with(timeout=1)
 
 
 def test_error_only_logging_file_and_console(tmp_path: Path, capsys, monkeypatch):
@@ -232,7 +281,7 @@ def test_clipboard_image_auto_ocr_splits_and_pastes(window, qt, monkeypatch):
     monkeypatch.setattr(
         ocr,
         "recognize_image",
-        lambda _img, engine="windows": ocr.OcrOutcome(text="张三, 李四\n王五"),
+        lambda _img, engine="windows", **kwargs: ocr.OcrOutcome(text="张三, 李四\n王五"),
     )
     clipboard = app.QApplication.clipboard()
     img = QImage(80, 40, QImage.Format.Format_ARGB32)
@@ -259,8 +308,8 @@ def test_clipboard_image_auto_ocr_splits_and_pastes(window, qt, monkeypatch):
     assert window._next_target == (entry.entry_id, 1)
 
     window.paste_next_item()
-    clipboard.setText.assert_called_with("张三")
-    clipboard.setMimeData.assert_not_called()
+    clipboard.setText.assert_not_called()
+    assert clipboard.setMimeData.call_args.args[0].text() == "张三"
     assert window._queue.jobs[0].media is None
     assert window._queue.jobs[0].post_key == window._config.post_key
     window._queue.cancel()
@@ -279,11 +328,11 @@ def test_clipboard_image_auto_ocr_splits_and_pastes(window, qt, monkeypatch):
 
 
 def test_clipboard_image_manual_ocr_when_auto_disabled(window, qt, monkeypatch):
-    window._config.ocr_engine = "off"
+    window._config.ocr_clipboard_image = False
     monkeypatch.setattr(
         ocr,
         "recognize_image",
-        lambda _img, engine="windows": ocr.OcrOutcome(text="A;B"),
+        lambda _img, engine="windows", **kwargs: ocr.OcrOutcome(text="A;B"),
     )
     clipboard = app.QApplication.clipboard()
     img = QImage(64, 32, QImage.Format.Format_ARGB32)
@@ -298,7 +347,9 @@ def test_clipboard_image_manual_ocr_when_auto_disabled(window, qt, monkeypatch):
     assert entry.ocr_status == ""
     assert len(window._flat_targets) == 1
 
-    window._trigger_image_ocr(entry.entry_id)
+    from PySide6.QtWidgets import QPushButton
+    button = next(b for b in window.items_container.findChildren(QPushButton) if b.text() == "识别文字")
+    button.click()
     assert window._ocr_pool.waitForDone(3000)
     qt.processEvents()
     assert entry.ocr_status == "done"
@@ -313,7 +364,7 @@ def test_clipboard_image_ocr_error_handling(window, qt, monkeypatch):
     monkeypatch.setattr(
         ocr,
         "recognize_image",
-        lambda _img, engine="windows": ocr.OcrOutcome(error="未下载高精度识别资源包，请在设置中下载"),
+        lambda _img, engine="windows", **kwargs: ocr.OcrOutcome(error="未下载高精度识别资源包，请在设置中下载"),
     )
     clipboard = app.QApplication.clipboard()
     img = QImage(64, 32, QImage.Format.Format_ARGB32)

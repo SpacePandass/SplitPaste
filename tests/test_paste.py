@@ -35,7 +35,8 @@ def window(qt, monkeypatch):
     monkeypatch.setattr(app.excel, 'is_excel_copy', lambda: False)
     clipboard = Mock()
     clipboard.ownsClipboard.return_value = True
-    clipboard.setText.side_effect = lambda text: setattr(clipboard.text, "return_value", text)
+    clipboard.setMimeData.side_effect = lambda mime: setattr(clipboard.text, "return_value", mime.text())
+    monkeypatch.setattr(app, "clipboard_capture_allowed", lambda: True)
     fake = SimpleNamespace(clipboard=lambda: clipboard)
     for module in (app, paste_queue):
         monkeypatch.setattr(module, "QApplication", fake)
@@ -75,14 +76,17 @@ def test_serial_order_and_empty_cell(window):
     assert [j.text for j in q.jobs] == ["A", "", "C"]
     assert not entry.pasted_indices
     clipboard = app.QApplication.clipboard()
-    assert clipboard.setText.call_count == 1
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == 'A'
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b'\0' * 4
     q._step()
     assert not entry.pasted_indices
     q._step()
     assert entry.pasted_indices == {0}
     q._step()
     assert entry.pasted_indices == {0, 1}
-    clipboard.setText.assert_called_with("C")
+    assert clipboard.setMimeData.call_args.args[0].text() == "C"
     q._step()
     q._step()
     assert entry.pasted_indices == {0, 1, 2}
@@ -113,6 +117,7 @@ def test_failure_stops_queue(window, failure, monkeypatch):
     assert not q.jobs and not q.timer.isActive()
     assert not entry.pasted_indices
     assert window._next_target == (entry.entry_id, 0)
+    assert (q.attention is not None) == (failure in ("paste", "post"))
     if failure != "post":
         win_input.send_post_key.assert_not_called()
 
@@ -181,6 +186,98 @@ def test_real_timer_and_modifier_release(window, monkeypatch):
     assert entry.pasted_indices == {0, 1}
     assert order == ["first", "second"]
     win_input.send_post_key.assert_not_called()
+
+
+def test_batch_does_not_cross_groups_or_include_folded_items(window):
+    older = window.add_clipboard_text("old,secret")
+    latest = window.add_clipboard_text("one,two")
+    window._toggle_group_collapsed(latest.entry_id)
+    window.paste_next_item()
+    assert not window._queue.jobs
+    window._toggle_group_collapsed(latest.entry_id)
+    window.paste_next_item()
+    window.paste_next_item()
+    window.paste_next_item()
+    assert [job.key for job in window._queue.jobs] == [(latest.entry_id, 0), (latest.entry_id, 1)]
+    for _ in range(4):
+        window._queue._step()
+    assert not older.pasted_indices
+    assert latest.pasted_indices == {0, 1}
+    assert window._next_target is None
+    window.paste_next_item()
+    assert not window._queue.jobs
+    assert window.add_clipboard_text("one,two") is latest
+    assert latest.pasted_indices == set()
+    assert window._next_target == (latest.entry_id, 0)
+
+
+def test_post_failure_never_resends_and_can_retry_only_navigation(window):
+    entry = window.add_clipboard_text("one,two")
+    window.paste_next_item()
+    window.paste_next_item()
+    q = window._queue
+    q._step()
+    win_input.send_post_key.return_value = False
+    q._step()
+    assert q.attention.key == (entry.entry_id, 0)
+    assert win_input.send_paste.call_count == 1
+    window.paste_next_item()
+    window.paste_target(entry.entry_id, 0)
+    assert win_input.send_paste.call_count == 1
+    assert not q.jobs
+    win_input.send_post_key.return_value = True
+    window._attention_buttons["navigate"].click()
+    q._step()
+    assert not q.attention
+    assert win_input.send_paste.call_count == 1
+    assert win_input.send_post_key.call_count == 2
+    assert entry.pasted_indices == {0}
+    assert window._next_target == (entry.entry_id, 1)
+
+
+def test_private_clipboard_is_not_read_even_on_manual_capture(window, monkeypatch):
+    clipboard = app.QApplication.clipboard()
+    monkeypatch.setattr(app, "clipboard_capture_allowed", lambda: False)
+    window._config.auto_listen = True
+    window._on_clipboard_changed()
+    window.load_from_clipboard(force=True)
+    clipboard.text.assert_not_called()
+    clipboard.mimeData.assert_not_called()
+    assert not window._history.entries
+
+
+def test_disk_clear_honors_disabled_saving_and_does_not_clear_windows(window, tmp_path):
+    window._persist_config = True
+    window._config.import_system_history = True
+    disk = tmp_path / "SplitPaste" / "history.json"
+    disk.parent.mkdir()
+    disk.write_text('[{"raw_text":"sample"}]', encoding="utf-8")
+    window.add_clipboard_text("demo")
+    window._clear_history()
+    assert disk.exists()
+    assert not window._history.entries
+    window._clear_history(disk=True)
+    assert not disk.exists()
+    assert not load_config().import_system_history
+    assert window._disk_clear_guard()
+    assert "Windows 历史未清除" in window.status_label.text()
+    app.read_windows_clipboard_history.assert_not_called()
+
+
+def test_failed_new_hotkey_preserves_old_and_warns_separately(window, monkeypatch):
+    from dataclasses import replace
+    staged = replace(window._config, enable_hotkeys=True, hotkey_paste_next="Ctrl+Alt+F8")
+    monkeypatch.setattr(app.SettingsDialog, "exec", lambda self: app.QDialog.Accepted)
+    monkeypatch.setattr(app.SettingsDialog, "result_config", lambda self: staged)
+    register = Mock(side_effect=[["Ctrl+Alt+F8"], []])
+    monkeypatch.setattr(window, "_register_hotkeys_for", register)
+    window._persist_config = True
+    window.open_settings()
+    assert register.call_count == 2
+    assert not load_config().enable_hotkeys
+    assert load_config().hotkey_paste_next == "Ctrl+Alt+V"
+    assert "新热键不可用" in window.warning_label.text()
+    assert "设置已保存" in window.status_label.text()
 
 
 def test_second_launch_wakes_window(tmp_path):
@@ -340,6 +437,28 @@ def test_excel_target_guard(monkeypatch):
     assert target.Value2 == (("'001", "'=2+3"), (None, "'D"))
 
 
+def test_excel_preview_declines_changed_sheet_without_writing(monkeypatch):
+    excel = app.excel
+    target = SimpleNamespace(MergeCells=False, Value2=None)
+    sheet = Mock()
+    sheet.Name = "Demo"
+    sheet.Parent.FullName = "Workbook.xlsx"
+    sheet.Range.return_value = target
+    cell = SimpleNamespace(Row=5, Column=26, Address="$Z$5", Worksheet=sheet)
+    monkeypatch.setattr(win_input, "IS_WINDOWS", True)
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 42)
+    monkeypatch.setattr(excel, "_excel_window", lambda hwnd: SimpleNamespace(ActiveCell=cell))
+    rows = [["A", ""], ["C", "D"]]
+    preview = excel.preview_cells(rows, 42)
+    assert preview.sheet == "Demo" and preview.last == "AA6" and preview.empty_count == 1
+    assert target.Value2 is None
+    sheet.Name = "Another sheet"
+    assert "未写入" in excel.paste_cells(rows, 42, expected=preview)
+    assert target.Value2 is None
+    sheet.Name = "Demo"
+    assert "已写入" in excel.paste_cells(rows, 42, expected=preview)
+
+
 def test_excel_cells_and_history(tmp_path):
     from splitpaste.history import ClipboardHistory
     text = 'A\t"b\tc"\t\r\n\t"say ""hi"""\t\r\n'
@@ -417,7 +536,7 @@ def test_media_roundtrip(window, tmp_path, kind):
     assert entry.media and len(window._flat_targets) == 1
     history = tmp_path / "saved.json"
     window._history.save(history)
-    assert history.read_text(encoding="utf8").strip() == "[]"
+    assert not history.exists()
     if kind == "missing":
         paths[0].rename(tmp_path / "renamed.png")
     window._card_buttons[window._flat_targets[0]].click()
@@ -496,7 +615,7 @@ def test_right_click_feedback_without_paste(window):
     QTest.mouseClick(card, Qt.RightButton)
     assert entry.pasted_indices == {0}
     assert "手动标记" in window.status_label.text()
-    assert "未执行粘贴" in window.status_label.text()
+    assert "未发送粘贴" in window.status_label.text()
     QTest.mouseClick(card, Qt.RightButton)
     assert not entry.pasted_indices and "已取消" in window.status_label.text()
     assert not window._queue.jobs
@@ -568,7 +687,7 @@ def test_large_text_one_card_exact_paste(window, monkeypatch, excel_source):
     assert len(card.toolTip()) < 600
     assert card.full_text is raw
     window.paste_next_item()
-    app.QApplication.clipboard().setText.assert_called_once_with(raw)
+    assert app.QApplication.clipboard().setMimeData.call_args.args[0].text() == raw
     window._queue._step()
     win_input.send_paste.assert_called_once()
 

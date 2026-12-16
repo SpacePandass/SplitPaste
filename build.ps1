@@ -3,7 +3,8 @@
 
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot "dist"),
-    [string]$PythonExe = "python"
+    [string]$PythonExe = "python",
+    [string]$ReleaseZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,10 @@ if (Test-Path $CondaLibBin) {
 
 Write-Host "Building SplitPaste.exe using $PythonExe ..." -ForegroundColor Cyan
 
-$SpecFile = Join-Path $PSScriptRoot "SplitPaste.spec"
+$SpecFile = Join-Path $PSScriptRoot "SplitPaste.release.spec"
+if (-not (Test-Path -LiteralPath $SpecFile -PathType Leaf)) { throw "Missing tracked release spec" }
+if ($ReleaseZip -and [IO.Path]::GetExtension($ReleaseZip) -ne ".zip") { throw "Use a .zip release path" }
+if ($ReleaseZip -and (Test-Path -LiteralPath $ReleaseZip)) { throw "Release ZIP already exists" }
 
 $BuildArgs = @(
     "-m", "PyInstaller",
@@ -33,5 +37,15 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $OutExe = Join-Path $OutputDir "SplitPaste.exe"
-$SizeMB = [math]::Round((Get-Item $OutExe).Length / 1MB, 2)
+$SizeMB = [math]::Round((Get-Item -LiteralPath $OutExe).Length / 1MB, 2)
 Write-Host "Build succeeded: $OutExe ($SizeMB MB)" -ForegroundColor Green
+
+if ($ReleaseZip) {
+    $releaseFiles = @($OutExe, (Join-Path $PSScriptRoot "LICENSE"), (Join-Path $PSScriptRoot "README.md"))
+    $zipParent = Split-Path -Parent $ReleaseZip
+    if ($zipParent -and -not (Test-Path -LiteralPath $zipParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $zipParent | Out-Null
+    }
+    Compress-Archive -LiteralPath $releaseFiles -DestinationPath $ReleaseZip
+    Write-Host "Release archive (3 allowlisted files): $ReleaseZip" -ForegroundColor Green
+}

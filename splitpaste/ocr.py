@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import queue
 import re
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,9 +18,10 @@ from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from splitpaste.logging_setup import get_logger
-from splitpaste.ocr_pack import find_rapidocr_exe
+from splitpaste.ocr_pack import clean_process_env, verified_rapidocr_exe
 
 IS_WINDOWS = sys.platform == "win32"
+OCR_TIMEOUT_SECONDS = 20.0
 
 # CJK unified ideographs, CJK punctuation, and full-width symbols.
 _CJK_CLASS = r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]"
@@ -212,8 +215,13 @@ def recognize_with_winrt(image: QImage) -> OcrOutcome:
             result = await engine.recognize_async(bitmap)
             return [line.text for line in result.lines]
 
-        lines = asyncio.run(_recognize())
+        async def _bounded() -> list[str]:
+            return await asyncio.wait_for(_recognize(), timeout=OCR_TIMEOUT_SECONDS)
+
+        lines = asyncio.run(_bounded())
         return OcrOutcome(text=clean_ocr_text(lines))
+    except TimeoutError:
+        return OcrOutcome(error="系统图片识别超时，可手动重试")
     except Exception as exc:
         get_logger(__name__).error("Windows WinRT OCR failed: %s", exc, exc_info=True)
         return OcrOutcome(error=f"识别失败：{exc}")
@@ -236,126 +244,140 @@ def _rapidocr_model_args(models_dir: Path) -> list[str]:
 
 
 class RapidOcrRunner:
-    """Manages a persistent RapidOCR-json.exe subprocess for fast offline recognition."""
+    """Run one verified helper per request; timeout includes start banner and all pipe I/O."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._proc: subprocess.Popen[bytes] | None = None
-        self._exe_path: Path | None = None
+        self._active: set[threading.Event] = set()
 
     def shutdown(self) -> None:
+        # Do not hold a lock while waiting for I/O or blocking the Qt event loop.
         with self._lock:
-            self._close_locked()
+            for cancel in self._active:
+                cancel.set()
 
-    def _close_locked(self) -> None:
-        if self._proc is not None:
-            try:
-                if self._proc.stdin:
-                    self._proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
-            self._exe_path = None
-
-    def _ensure_started_locked(self, exe_path: Path) -> subprocess.Popen[bytes]:
-        if self._proc is not None and self._proc.poll() is None and self._exe_path == exe_path:
-            return self._proc
-        self._close_locked()
-        models_dir = exe_path.parent / "models"
-        cmd = [str(exe_path), "--models=models", "--ensure_ascii=1", *_rapidocr_model_args(models_dir)]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(exe_path.parent),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
-        # Drain startup banner until "OCR init completed."
-        assert proc.stdout is not None
+    @staticmethod
+    def _exchange(proc: subprocess.Popen[bytes], payload: bytes) -> dict:
+        assert proc.stdin is not None and proc.stdout is not None
         for _ in range(30):
-            line = proc.stdout.readline()
-            if not line:
-                proc.wait(timeout=2)
-                raise RuntimeError("高精度 OCR 引擎启动失败")
-            if b"OCR init completed" in line:
+            if b"OCR init completed" in proc.stdout.readline(64 * 1024):
                 break
-        self._proc = proc
-        self._exe_path = exe_path
-        return proc
+            if proc.poll() is not None:
+                raise RuntimeError("高精度识别引擎启动失败")
+        else:
+            raise RuntimeError("没有收到高精度识别引擎的启动确认")
+        proc.stdin.write(payload)
+        proc.stdin.flush()
+        raw = proc.stdout.readline(8 * 1024 * 1024)
+        if not raw.endswith(b"\n"):
+            raise RuntimeError("高精度识别引擎未返回完整结果")
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise ValueError("高精度识别返回格式无效")
+        return result
 
-    def recognize(self, image: QImage, exe_path: Path | None = None) -> OcrOutcome:
-        target_exe = exe_path or find_rapidocr_exe()
-        if target_exe is None:
-            return OcrOutcome(error="未下载高精度识别资源包，请在设置中下载")
-
-        prepared = prepare_image_for_ocr(image, max_dim=2600, enhance_for_winrt=False)
-        if prepared.isNull():
-            return OcrOutcome(error="无效图片")
-
-        buf = QBuffer()
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        if not prepared.save(buf, "PNG"):
-            return OcrOutcome(error="图片编码失败")
-        b64 = base64.b64encode(bytes(buf.data())).decode("ascii")
-        payload = (json.dumps({"image_base64": b64}) + "\n").encode("utf-8")
-
+    def recognize(self, image: QImage, *, cancel_event: threading.Event | None = None) -> OcrOutcome:
+        cancel = threading.Event()
         with self._lock:
-            for attempt in range(2):
+            self._active.add(cancel)
+        proc = None
+        worker = None
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                return OcrOutcome(error="已取消识别")
+            target_exe = verified_rapidocr_exe(cancel_event or cancel)
+            prepared = prepare_image_for_ocr(image, max_dim=2600, enhance_for_winrt=False)
+            if prepared.isNull():
+                return OcrOutcome(error="无效图片")
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not prepared.save(buf, "PNG"):
+                return OcrOutcome(error="图片编码失败")
+            b64 = base64.b64encode(bytes(buf.data())).decode("ascii")
+            payload = (json.dumps({"image_base64": b64}) + "\n").encode("utf-8")
+            if cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                return OcrOutcome(error="已取消识别")
+
+            models = _rapidocr_model_args(target_exe.parent / "models")
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen(
+                [str(target_exe), "--models=models", "--ensure_ascii=1", *models],
+                cwd=target_exe.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=creationflags, env=clean_process_env(),
+            )
+            deadline = time.monotonic() + OCR_TIMEOUT_SECONDS
+            result: queue.Queue = queue.Queue(maxsize=1)
+
+            def exchange() -> None:
                 try:
-                    proc = self._ensure_started_locked(target_exe)
-                    assert proc.stdin is not None and proc.stdout is not None
-                    proc.stdin.write(payload)
-                    proc.stdin.flush()
-                    raw_line = proc.stdout.readline()
-                    if not raw_line:
-                        self._close_locked()
-                        if attempt == 0:
-                            continue
-                        return OcrOutcome(error="高精度 OCR 引擎无响应")
-                    parsed = json.loads(raw_line.decode("utf-8", errors="replace"))
-                    code = parsed.get("code")
-                    if code == 101:
-                        return OcrOutcome(text="")
-                    if code == 100:
-                        items = parsed.get("data") or []
-                        lines = [
-                            str(item.get("text", "")).strip()
-                            for item in items
-                            if isinstance(item, dict) and str(item.get("text", "")).strip()
-                        ]
-                        return OcrOutcome(text="\n".join(lines))
-                    return OcrOutcome(error=f"高精度识别失败：{parsed.get('data', code)}")
+                    result.put(self._exchange(proc, payload))
                 except Exception as exc:
-                    self._close_locked()
-                    if attempt == 0:
-                        continue
-                    get_logger(__name__).error("RapidOCR execution failed: %s", exc, exc_info=True)
-                    return OcrOutcome(error=f"高精度识别异常：{exc}")
-        return OcrOutcome(error="高精度识别失败")
+                    result.put(exc)
+
+            worker = threading.Thread(target=exchange, daemon=True)
+            worker.start()
+            while True:
+                if cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                    return OcrOutcome(error="已取消识别")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return OcrOutcome(error="高精度识别超时，可重试或改用系统识别")
+                try:
+                    parsed = result.get(timeout=min(0.1, remaining))
+                    break
+                except queue.Empty:
+                    continue
+            if isinstance(parsed, Exception):
+                raise parsed
+            code = parsed.get("code")
+            if code == 101:
+                return OcrOutcome()
+            if code == 100:
+                lines = [
+                    str(item["text"]).strip() for item in (parsed.get("data") or [])
+                    if isinstance(item, dict) and str(item.get("text", "")).strip()
+                ]
+                return OcrOutcome(text="\n".join(lines))
+            return OcrOutcome(error="高精度识别未返回成功结果")
+        except Exception as exc:
+            # Don't include OCR subprocess output or clipboard data in the application log.
+            return OcrOutcome(error=f"高精度识别未运行：{exc}" if proc is None else "高精度识别引擎异常")
+        finally:
+            with self._lock:
+                self._active.discard(cancel)
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if worker is not None:
+                    worker.join(timeout=0.25)
+                if worker is None or not worker.is_alive():
+                    for stream in (proc.stdin, proc.stdout):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except OSError:
+                                pass
 
 
 _RAPIDOCR_RUNNER = RapidOcrRunner()
 
 
 def shutdown_ocr_engines() -> None:
-    """Terminate any persistent external OCR subprocess."""
+    """Request cancellation without blocking the UI thread."""
     _RAPIDOCR_RUNNER.shutdown()
 
 
-def recognize_image(image: QImage, *, engine: str = "rapidocr") -> OcrOutcome:
+def recognize_image(image: QImage, *, engine: str = "rapidocr",
+                    cancel_event: threading.Event | None = None) -> OcrOutcome:
     """Run the selected OCR engine on *image* with preprocessing."""
     if engine == "rapidocr":
-        return _RAPIDOCR_RUNNER.recognize(image)
+        return _RAPIDOCR_RUNNER.recognize(image, cancel_event=cancel_event)
+    if cancel_event is not None and cancel_event.is_set():
+        return OcrOutcome(error="已取消识别")
     return recognize_with_winrt(image)
 
 
@@ -373,19 +395,19 @@ class OcrTask(QRunnable):
         *,
         engine: str = "rapidocr",
         recognizer=recognize_image,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         super().__init__()
         self.entry_id = entry_id
         self.image = image.copy()
         self._engine = engine
         self._recognizer = recognizer
+        self._cancel_event = cancel_event
         self.signals = _OcrSignals()
 
     def run(self) -> None:
         try:
-            outcome = self._recognizer(self.image, engine=self._engine)
-        except TypeError:
-            outcome = self._recognizer(self.image)
+            outcome = self._recognizer(self.image, engine=self._engine, cancel_event=self._cancel_event)
         except Exception as exc:
             outcome = OcrOutcome(error=f"识别失败：{exc}")
         self.signals.finished.emit(self.entry_id, outcome)

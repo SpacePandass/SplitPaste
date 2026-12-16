@@ -25,27 +25,38 @@ def write_json(target: Path, payload: object) -> None:
 
 
 def migrate_legacy_data(legacy: Path | None = None) -> list[str]:
-    """Copy missing SplitPaste data only, leaving the original files intact."""
+    """Copy legacy preferences only. Never rehydrate legacy clipboard history at startup."""
     if legacy is None:
         legacy = (Path(sys.executable).parent if getattr(sys, "frozen", False)
                   else Path(__file__).resolve().parent.parent)
-    errors = []
-    for name in ("settings.json", "history.json"):
-        source = legacy / name
-        target = get_app_data_dir() / name
-        try:
-            if target.exists() or not source.is_file():
-                continue
-            data = json.loads(source.read_text(encoding="utf-8-sig"))
-            # A desktop or downloads folder may contain unrelated JSON files.
-            if name == "settings.json":
-                if not isinstance(data, dict) or not {"theme", "split_comma", "auto_listen"}.intersection(data):
-                    continue
-            elif not isinstance(data, list) or not all(
-                isinstance(item, dict) and isinstance(item.get("raw_text"), str) for item in data
-            ):
-                continue
+    source = legacy / "settings.json"
+    target = get_app_data_dir() / "settings.json"
+    try:
+        if target.exists() or not source.is_file():
+            return []
+        data = json.loads(source.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict) and {"theme", "split_comma", "auto_listen"}.intersection(data):
+            # Legacy settings must not turn on unattended history collection.
+            data.update(persist_history=False, import_system_history=False)
             write_json(target, data)
-        except (OSError, ValueError, RecursionError):
-            errors.append(f"{name} 迁移失败，原文件已保留")
-    return errors
+    except (OSError, ValueError, RecursionError):
+        return ["旧版设置迁移失败，原文件已保留"]
+    return []
+
+
+def legacy_history_marker() -> Path:
+    return get_app_data_dir() / "legacy-history-imported.json"
+
+
+def read_legacy_history(source: Path, limit: int) -> list[dict]:
+    """Read a deliberately chosen legacy history file, not a configured path scan."""
+    if source.resolve() == (get_app_data_dir() / "history.json").resolve():
+        raise ValueError("请选择旧版的 history.json，不是当前历史文件")
+    if source.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("历史文件过大")
+    data = json.loads(source.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("raw_text"), str) for item in data
+    ):
+        raise ValueError("不是有效的 SplitPaste 历史文件")
+    return data[:limit]

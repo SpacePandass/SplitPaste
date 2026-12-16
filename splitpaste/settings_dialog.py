@@ -43,9 +43,12 @@ from splitpaste.ocr_pack import (
     OcrPackDownloadWorker,
     RAPIDOCR_DOWNLOAD_MIRRORS,
     RAPIDOCR_PACK_URL,
+    TRUST_UNAVAILABLE,
     get_ocr_dir,
+    get_rapidocr_dir,
     is_rapidocr_installed,
     remove_rapidocr_pack,
+    trust_available,
 )
 from splitpaste.storage import get_app_data_dir
 from splitpaste.styles import get_stylesheet
@@ -99,6 +102,8 @@ class SettingsDialog(QDialog):
         self._result_config = replace(config)
         self._ocr_worker: OcrPackDownloadWorker | None = None
         self._ocr_auto_enable_after_download = False
+        self._close_when_ocr_done = False
+        self._ocr_worker_result: tuple[bool, str] | None = None
         self._last_ocr_engine = "off"
         self._syncing_ocr = False
 
@@ -235,12 +240,14 @@ class SettingsDialog(QDialog):
         form_split.addRow("", self.chk_auto_listen)
 
         self.ocr_engine_combo = ThemeComboBox()
-        self.ocr_engine_combo.addItem("关闭", "off")
-        self.ocr_engine_combo.addItem("高精度识别（需下载资源包）", "rapidocr")
+        self.ocr_engine_combo.addItem("按需使用系统识别", "off")
+        self.ocr_engine_combo.addItem("高精度识别（需已验证资源包）", "rapidocr")
         self.ocr_engine_combo.addItem("系统自带识别（轻量）", "windows")
-        self.ocr_engine_combo.setToolTip("默认关闭；选择任意识别模式后，每次复制图片都会自动识别文字并拆分")
+        self.ocr_engine_combo.setToolTip("选择图片卡片上手动使用的引擎。自动识别由下方选项单独控制。")
         self.ocr_engine_combo.currentIndexChanged.connect(self._on_ocr_engine_changed)
         form_split.addRow("图片文字识别：", self.ocr_engine_combo)
+        self.chk_auto_ocr = ThemeCheckBox("收录图片时自动识别（默认关闭）")
+        form_split.addRow("", self.chk_auto_ocr)
 
         ocr_pack_box = QVBoxLayout()
         ocr_pack_box.setSpacing(6)
@@ -282,7 +289,7 @@ class SettingsDialog(QDialog):
         form_split.addRow("识别资源包：", ocr_pack_box)
 
         self.chk_import = ThemeCheckBox("启动时导入 Win+V 历史（需开启监听）")
-        self.chk_import.setToolTip("已从本地清除的记录可能从系统历史重新导入")
+        self.chk_import.setToolTip("只读取系统允许和可读取的文本，最多到历史上限；不会清除 Windows 历史")
         form_split.addRow("", self.chk_import)
 
         self.max_history_spin = ThemeSpinBox()
@@ -291,7 +298,7 @@ class SettingsDialog(QDialog):
         self.max_history_spin.setSuffix(" 条")
         form_split.addRow("历史记录上限：", self.max_history_spin)
 
-        self.chk_persist_history = ThemeCheckBox("明文保存历史到本地（关闭后保留已有文件）")
+        self.chk_persist_history = ThemeCheckBox("明文保存历史；关闭不删旧文件（托盘可清除）")
         form_split.addRow("", self.chk_persist_history)
 
         self.tabs.addTab(tab_split, "拆分与历史")
@@ -304,11 +311,13 @@ class SettingsDialog(QDialog):
 
         self.post_key_combo = ThemeComboBox()
         self.post_key_combo.addItem("Tab（下一输入框 / 单元格）", "tab")
-        self.post_key_combo.addItem("Enter（下一行 / 确认）", "enter")
+        self.post_key_combo.addItem("Enter（换行 / 确认，可能提交表单）", "enter")
         self.post_key_combo.addItem("↓ 方向下键（表格下一行）", "down")
         self.post_key_combo.addItem("→ 方向右键（表格右一格）", "right")
         self.post_key_combo.addItem("无（仅粘贴不跳格）", "none")
         form_paste.addRow("粘贴后动作：", self.post_key_combo)
+        self.chk_excel_preview = ThemeCheckBox("Excel 覆盖前预览并确认目标范围")
+        form_paste.addRow("", self.chk_excel_preview)
 
         self.click_delay_spin = ThemeSpinBox()
         self.click_delay_spin.setRange(10, 300)
@@ -337,7 +346,7 @@ class SettingsDialog(QDialog):
 
         self.hotkey_split_edit = QLineEdit()
         self.hotkey_split_edit.setPlaceholderText("如 Ctrl+Alt+S")
-        form_paste.addRow("拆分剪贴板热键：", self.hotkey_split_edit)
+        form_paste.addRow("读取并显示热键：", self.hotkey_split_edit)
 
         hotkey_hint = QLabel("支持 Ctrl / Alt / Shift / Win 组合 A-Z、0-9、F1-F12。")
         hotkey_hint.setObjectName("HintText")
@@ -399,11 +408,15 @@ class SettingsDialog(QDialog):
         self._syncing_ocr = True
         try:
             engine = cfg.ocr_engine if cfg.ocr_engine in ("off", "rapidocr", "windows") else "off"
+            if engine == "rapidocr" and not trust_available():
+                engine = "windows"
             engine_idx = self.ocr_engine_combo.findData(engine)
             self.ocr_engine_combo.setCurrentIndex(max(0, engine_idx))
             self._last_ocr_engine = engine
         finally:
             self._syncing_ocr = False
+        self.chk_auto_ocr.setChecked(cfg.ocr_clipboard_image)
+        self.chk_excel_preview.setChecked(cfg.excel_preview)
         self._refresh_ocr_pack_ui()
         self.max_history_spin.setValue(cfg.max_history)
         self.chk_persist_history.setChecked(cfg.persist_history)
@@ -554,26 +567,35 @@ class SettingsDialog(QDialog):
             self._last_ocr_engine = engine
         finally:
             self._syncing_ocr = False
+        self.chk_auto_ocr.setEnabled(engine != "off")
 
     def _refresh_ocr_pack_ui(self, status_override: str | None = None) -> None:
-        installed = is_rapidocr_installed()
+        trusted = trust_available()
+        installed = trusted and is_rapidocr_installed()
         busy = self._ocr_worker is not None and self._ocr_worker.isRunning()
         if status_override is not None:
             self.ocr_pack_status.setText(status_override)
+        elif not trusted:
+            self.ocr_pack_status.setText(TRUST_UNAVAILABLE)
         elif installed:
-            self.ocr_pack_status.setText("已下载识别资源包（位于用户目录）")
+            self.ocr_pack_status.setText("已安装资源包；运行前会再次验证")
         else:
             self.ocr_pack_status.setText("未下载（约 70 MB，保存到用户目录）")
         self.ocr_download_btn.setText("取消下载" if busy else ("重新下载" if installed else "下载资源包"))
-        self.ocr_import_btn.setEnabled(not busy)
-        self.ocr_remove_btn.setEnabled(installed and not busy)
+        self.ocr_engine_combo.model().item(self.ocr_engine_combo.findData("rapidocr")).setEnabled(trusted)
+        self.ocr_download_btn.setEnabled(busy or trust_available(".7z"))
+        self.ocr_import_btn.setEnabled(trusted and not busy)
+        self.ocr_remove_btn.setEnabled(get_rapidocr_dir().is_dir() and not busy)
+        self.chk_auto_ocr.setEnabled(self._current_ocr_engine() != "off")
         self.ocr_progress_bar.setVisible(busy)
 
     def _on_ocr_engine_changed(self) -> None:
         if self._syncing_ocr:
             return
         selected = self._current_ocr_engine()
-        if selected == "rapidocr" and not is_rapidocr_installed():
+        if selected == "rapidocr" and not trust_available():
+            self._set_ocr_engine_value(self._last_ocr_engine if self._last_ocr_engine != "rapidocr" else "windows")
+        elif selected == "rapidocr" and not is_rapidocr_installed():
             self._prompt_download_before_enable()
         else:
             self._last_ocr_engine = selected
@@ -642,7 +664,10 @@ class SettingsDialog(QDialog):
         shutdown_ocr_engines()
         worker = OcrPackDownloadWorker(archive_path=archive_path, parent=self)
         worker.progress.connect(self._on_ocr_pack_progress)
-        worker.finished_pack.connect(self._on_ocr_pack_finished)
+        worker.finished_pack.connect(self._record_ocr_pack_result)
+        worker.finished.connect(self._on_ocr_worker_stopped)
+        worker.finished.connect(worker.deleteLater)
+        self._ocr_worker_result = None
         self._ocr_worker = worker
         self.ocr_progress_bar.setRange(0, 0)
         self.ocr_download_btn.setEnabled(True)
@@ -657,12 +682,15 @@ class SettingsDialog(QDialog):
             self.ocr_progress_bar.setRange(0, 0)
         self.ocr_pack_status.setText(message)
 
-    def _on_ocr_pack_finished(self, success: bool, message: str) -> None:
-        worker = self._ocr_worker
+    def _record_ocr_pack_result(self, success: bool, message: str) -> None:
+        self._ocr_worker_result = (success, message)
+
+    def _on_ocr_worker_stopped(self) -> None:
+        success, message = self._ocr_worker_result or (False, "资源包操作未完成")
         self._ocr_worker = None
-        if worker is not None:
-            worker.wait(1000)
-            worker.deleteLater()
+        if self._close_when_ocr_done:
+            super().reject()
+            return
         self.ocr_download_btn.setEnabled(True)
         auto_enable = self._ocr_auto_enable_after_download
         self._ocr_auto_enable_after_download = False
@@ -757,7 +785,7 @@ class SettingsDialog(QDialog):
         QMessageBox.warning(self, "无法打开资源包目录", str(folder))
 
     def _remove_ocr_pack(self) -> None:
-        if not is_rapidocr_installed():
+        if not get_rapidocr_dir().is_dir():
             return
         if not self._confirm_dialog(
             "删除识别资源包",
@@ -773,13 +801,15 @@ class SettingsDialog(QDialog):
             self._info_dialog("删除失败", str(exc), warning=True)
             return
         if self._current_ocr_engine() == "rapidocr":
-            self._set_ocr_engine_value("off")
+            self._set_ocr_engine_value("windows")
         self._refresh_ocr_pack_ui()
 
     def reject(self) -> None:
         if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            self._close_when_ocr_done = True
             self._ocr_worker.cancel()
-            self._ocr_worker.wait(1500)
+            self._refresh_ocr_pack_ui("正在取消，完成后关闭…")
+            return
         super().reject()
 
     def _reset_defaults(self) -> None:
@@ -797,7 +827,7 @@ class SettingsDialog(QDialog):
                 self.tabs.setCurrentIndex(2)
                 return
             if parse_hotkey(hk_split) is None:
-                QMessageBox.warning(self, "快捷键格式无效", f"拆分剪贴板热键格式无效：{hk_split}\n示例：Ctrl+Alt+S")
+                QMessageBox.warning(self, "快捷键格式无效", f"读取并显示热键格式无效：{hk_split}\n示例：Ctrl+Alt+S")
                 self.tabs.setCurrentIndex(2)
                 return
             if parse_hotkey(hk_next) == parse_hotkey(hk_split):
@@ -842,12 +872,13 @@ class SettingsDialog(QDialog):
             ignore_empty=self.chk_ignore_empty.isChecked(),
             auto_listen=self.chk_auto_listen.isChecked(),
             ocr_engine=self._current_ocr_engine(),
-            ocr_clipboard_image=self._current_ocr_engine() != "off",
+            ocr_clipboard_image=self.chk_auto_ocr.isChecked() and self._current_ocr_engine() != "off",
             max_history=self.max_history_spin.value(),
             persist_history=self.chk_persist_history.isChecked(),
             post_key=str(self.post_key_combo.currentData() or "tab"),
             click_delay_ms=self.click_delay_spin.value(),
             paste_delay_ms=self.paste_delay_spin.value(),
+            excel_preview=self.chk_excel_preview.isChecked(),
             enable_hotkeys=self.chk_enable_hotkeys.isChecked(),
             hotkey_paste_next=hk_next or "Ctrl+Alt+V",
             hotkey_split_clip=hk_split or "Ctrl+Alt+S",

@@ -56,6 +56,47 @@ POST_KEY_VK_MAP: dict[str, int | None] = {
     "none": None,
 }
 
+# Native Windows clipboard privacy formats; Qt exposes these as custom Windows MIME.
+CLIPBOARD_EXCLUDE = "ExcludeClipboardContentFromMonitorProcessing"
+CLIPBOARD_RESTRICT_FLAGS = ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+
+
+def mark_private_clipboard(mime) -> None:
+    mime.setData(f'application/x-qt-windows-mime;value="{CLIPBOARD_EXCLUDE}"', b"\x01\0\0\0")
+    for name in CLIPBOARD_RESTRICT_FLAGS:
+        mime.setData(f'application/x-qt-windows-mime;value="{name}"', b"\0\0\0\0")
+
+
+def clipboard_capture_allowed() -> bool:
+    """Honor exclusion on manual and automatic capture; fail closed if a flag can't be read."""
+    if not IS_WINDOWS:
+        return True
+    exclude = user32.RegisterClipboardFormatW(CLIPBOARD_EXCLUDE)
+    flags = [user32.RegisterClipboardFormatW(name) for name in CLIPBOARD_RESTRICT_FLAGS]
+    if not exclude or not all(flags) or not user32.OpenClipboard(None):
+        return False
+    try:
+        if user32.IsClipboardFormatAvailable(exclude):
+            return False
+        for fmt in flags:
+            if not user32.IsClipboardFormatAvailable(fmt):
+                continue
+            handle = user32.GetClipboardData(fmt)
+            if not handle or kernel32.GlobalSize(handle) < 4:
+                return False
+            value = kernel32.GlobalLock(handle)
+            if not value:
+                return False
+            try:
+                if ctypes.wintypes.DWORD.from_address(value).value != 1:
+                    return False
+            finally:
+                kernel32.GlobalUnlock(handle)
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
 # SendInput structures
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
@@ -103,6 +144,22 @@ if IS_WINDOWS:
         ]
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for name, args, result in (
+        ("RegisterClipboardFormatW", [wintypes.LPCWSTR], wintypes.UINT),
+        ("IsClipboardFormatAvailable", [wintypes.UINT], wintypes.BOOL),
+        ("OpenClipboard", [wintypes.HWND], wintypes.BOOL),
+        ("CloseClipboard", [], wintypes.BOOL),
+        ("GetClipboardData", [wintypes.UINT], wintypes.HANDLE),
+    ):
+        func = getattr(user32, name)
+        func.argtypes = args
+        func.restype = result
+    for name, result in (("GlobalSize", ctypes.c_size_t), ("GlobalLock", ctypes.c_void_p),
+                         ("GlobalUnlock", wintypes.BOOL)):
+        func = getattr(kernel32, name)
+        func.argtypes = [wintypes.HANDLE]
+        func.restype = result
 
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         _GetWindowLongPtr = user32.GetWindowLongPtrW
@@ -301,7 +358,7 @@ def send_post_key(post_key: str) -> bool:
 
 
 def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
-    """Read all text entries from Windows 10/11 Clipboard History (Win+V).
+    """Read permitted text already stored by Windows 10/11 Clipboard History (Win+V).
 
     Returns a list of ``(text, "HH:MM:SS")`` tuples ordered newest-first.
     Returns an empty list if not on Windows, WinRT is unavailable, or history is disabled.
@@ -330,6 +387,8 @@ def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
             if len(entries) >= limit:
                 break
             try:
+                if any(item.content.contains(name) for name in (CLIPBOARD_EXCLUDE, *CLIPBOARD_RESTRICT_FLAGS)):
+                    continue
                 if not item.content.contains(StandardDataFormats.text):
                     continue
                 text = await item.content.get_text_async()

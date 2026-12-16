@@ -1,9 +1,9 @@
 """Serialize paste and navigation on the Qt event loop."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QMimeData, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from splitpaste import win_input
@@ -19,6 +19,7 @@ class PasteJob:
     click_delay: int
     post_delay: int
     media: Media | None = None
+    navigation_only: bool = False
 
 
 class PasteQueue(QObject):
@@ -36,8 +37,11 @@ class PasteQueue(QObject):
         self.internal_sequence = 0
         self._waiting_post = False
         self._retries = 0
+        self.attention: PasteJob | None = None
 
     def enqueue(self, job: PasteJob) -> None:
+        if self.attention is not None:
+            return
         self.jobs.append(job)
         self.changed.emit()
         if len(self.jobs) == 1:
@@ -48,7 +52,7 @@ class PasteQueue(QObject):
         if not job.hwnd or job.hwnd != win_input.foreground_window():
             self.cancel("目标窗口已改变")
             return
-        if job.text or job.media:
+        if not job.navigation_only and (job.text or job.media):
             clipboard = QApplication.clipboard()
             self.writing = True
             try:
@@ -58,9 +62,11 @@ class PasteQueue(QObject):
                     except OSError:
                         self.cancel("文件已移动、删除或无法访问")
                         return
-                    clipboard.setMimeData(mime)
                 else:
-                    clipboard.setText(job.text)
+                    mime = QMimeData()
+                    mime.setText(job.text)
+                win_input.mark_private_clipboard(mime)
+                clipboard.setMimeData(mime)
                 self.internal_sequence = win_input.clipboard_sequence()
             finally:
                 self.writing = False
@@ -83,13 +89,13 @@ class PasteQueue(QObject):
                 self.timer.start(20)
             return
         self._retries = 0
-        if (job.text or job.media) and not self._waiting_post:
+        if not job.navigation_only and (job.text or job.media) and not self._waiting_post:
             if (self.internal_sequence != win_input.clipboard_sequence()
                     or not QApplication.clipboard().ownsClipboard()):
                 self.cancel("剪贴板已被替换")
                 return
             if not win_input.send_paste():
-                self.cancel("粘贴发送失败，请核对目标")
+                self.cancel("粘贴未完全发送", uncertain=True)
                 return
             self._waiting_post = True
             # Even without navigation, allow time for the target to read the clipboard.
@@ -105,14 +111,35 @@ class PasteQueue(QObject):
         if self.jobs:
             self._start()
 
-    def cancel(self, reason: str = "已停止") -> None:
+    def resolve(self, action: str) -> bool:
+        job = self.attention
+        if job is None or action not in ("confirm", "navigate", "resend"):
+            return False
+        if action != "confirm" and job.hwnd != win_input.foreground_window():
+            return False
+        if action == "navigate" and job.post_key == "none":
+            return False
+        self.attention = None
+        if action == "confirm":
+            self.completed.emit(job)
+            self.changed.emit()
+        else:
+            self.enqueue(replace(job, navigation_only=(action == "navigate")))
+        return True
+
+    def dismiss_attention(self) -> None:
+        self.attention = None
+        self.changed.emit()
+
+    def cancel(self, reason: str = "已停止", *, uncertain: bool = False) -> None:
         if not self.jobs:
             return
         self.timer.stop()
         job = self.jobs[0]
         self.jobs.clear()
-        if self._waiting_post:
-            reason += "，已发送粘贴，请核对"
+        if self._waiting_post or job.navigation_only or uncertain:
+            self.attention = job
+            reason += "；本项可能已填入，请先核对目标"
         self._waiting_post = False
         self._retries = 0
         self.stopped.emit(job, reason)

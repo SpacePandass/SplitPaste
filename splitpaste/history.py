@@ -51,7 +51,8 @@ class ClipboardHistory:
         self.max_entries = max(1, int(max_entries))
         self.entries: list[HistoryEntry] = []
 
-    def add(self, text: str, created_at: str | None = None, *, excel: bool = False, media: Media | None = None) -> HistoryEntry | None:
+    def add(self, text: str, created_at: str | None = None, *, excel: bool = False,
+            media: Media | None = None, reset_progress: bool = True) -> HistoryEntry | None:
         """Insert *text* at the top of history.
 
         If an identical raw_text already exists, move it to the top and refresh its timestamp.
@@ -64,7 +65,9 @@ class ClipboardHistory:
             if existing.raw_text == text and existing.excel == excel and existing.media == media:
                 entry = self.entries.pop(idx)
                 entry.created_at = time_str
-                entry.collapsed = False
+                if reset_progress:
+                    entry.collapsed = False
+                    entry.pasted_indices.clear()
                 self.entries.insert(0, entry)
                 return entry
 
@@ -77,7 +80,7 @@ class ClipboardHistory:
         """Merge newest-first ``(text, timestamp)`` items from OS clipboard history."""
         added = 0
         for text, ts in reversed(items):
-            if self.add(text, created_at=ts) is not None:
+            if self.add(text, created_at=ts, reset_progress=False) is not None:
                 added += 1
         return added
 
@@ -130,7 +133,15 @@ class ClipboardHistory:
             }
             for e in self.entries[: self.max_entries] if e.media is None
         ]
-        write_json(target, payload)
+        if payload:
+            write_json(target, payload)
+        else:
+            self.clear_saved(target)
+
+    @staticmethod
+    def clear_saved(path: Path | None = None) -> None:
+        target = path or get_app_data_dir() / "history.json"
+        target.unlink(missing_ok=True)
 
     def load(self, path: Path | None = None) -> None:
         target = path or get_app_data_dir() / "history.json"

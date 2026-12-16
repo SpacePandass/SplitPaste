@@ -34,6 +34,12 @@ def test_migrate_and_move_exe(tmp_path, monkeypatch):
     assert not storage.migrate_legacy_data()
     assert storage.get_app_data_dir() == tmp_path / "roaming" / "SplitPaste"
     assert config.load_config().theme == "dark"
+    assert not config.load_config().persist_history
+    assert not config.load_config().import_system_history
+    probe = ClipboardHistory()
+    probe.load()
+    assert probe.entries == []
+    assert storage.read_legacy_history(old / "history.json", 50)[0]["raw_text"] == "old"
     config.save_config(config.AppConfig(theme="azur"))
     assert config.load_config(source).theme == "dark"
     history.add("new")
@@ -57,7 +63,8 @@ def test_fallback_and_partial_migration(tmp_path, monkeypatch):
     assert config.load_config().theme == "dark"
     history = ClipboardHistory()
     history.load()
-    assert history.entries[0].raw_text == "test"
+    assert history.entries == []
+    assert storage.read_legacy_history(tmp_path / "history.json", 50) == [{"raw_text": "test"}]
 
 
 def test_reload_and_fallback():

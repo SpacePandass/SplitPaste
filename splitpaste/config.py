@@ -49,6 +49,7 @@ class AppConfig:
     post_key: str = "tab"  # "tab" | "enter" | "down" | "right" | "none"
     click_delay_ms: int = 35
     paste_delay_ms: int = 60
+    excel_preview: bool = False
 
     # Global hotkeys
     enable_hotkeys: bool = True
@@ -82,7 +83,7 @@ class AppConfig:
         opacity = min(1.0, max(0.5, float(self.opacity)))
         close_action = self.close_action if self.close_action in ("minimize", "exit") else "minimize"
         ocr_engine = self.ocr_engine if self.ocr_engine in ("off", "rapidocr", "windows") else "off"
-        ocr_enabled = ocr_engine != "off"
+        auto_ocr = ocr_engine != "off" and self.ocr_clipboard_image is True
         post_key = self.post_key if self.post_key in ("tab", "enter", "down", "right", "none") else "tab"
         click_delay_ms = min(300, max(10, int(self.click_delay_ms)))
         paste_delay_ms = min(500, max(10, int(self.paste_delay_ms)))
@@ -112,13 +113,14 @@ class AppConfig:
             ignore_empty=bool(self.ignore_empty),
             auto_listen=self.auto_listen is True,
             ocr_engine=ocr_engine,
-            ocr_clipboard_image=ocr_enabled,
+            ocr_clipboard_image=auto_ocr,
             max_history=max_history,
             persist_history=self.persist_history is True,
             import_system_history=self.import_system_history is True,
             post_key=post_key,
             click_delay_ms=click_delay_ms,
             paste_delay_ms=paste_delay_ms,
+            excel_preview=self.excel_preview is True,
             enable_hotkeys=bool(self.enable_hotkeys),
             hotkey_paste_next=str(self.hotkey_paste_next).strip() or "Ctrl+Alt+V",
             hotkey_split_clip=str(self.hotkey_split_clip).strip() or "Ctrl+Alt+S",
@@ -137,8 +139,8 @@ def load_config(path: Path | None = None, *, notices: list[str] | None = None) -
         valid_names = {f.name for f in fields(AppConfig)}
         filtered = {k: v for k, v in raw.items() if k in valid_names}
         filtered.setdefault("split_tab", filtered.get("split_space", False))
-        if filtered.get("ocr_clipboard_image") is False and "ocr_engine" in filtered:
-            filtered["ocr_engine"] = "off"
+        if "ocr_engine" not in filtered and filtered.get("ocr_clipboard_image") is True:
+            filtered["ocr_engine"] = "windows"
         config = AppConfig(**filtered).sanitized()
         if notices is not None and raw.get("theme", "light") != config.theme:
             notices.append("原主题缺失或损坏，已切换到白色主题")

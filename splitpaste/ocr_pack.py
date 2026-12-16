@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import os
+import re
+import stat
 import shutil
 import subprocess
 import sys
@@ -11,10 +15,12 @@ import urllib.parse
 import zipfile
 from ctypes import wintypes
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
+from splitpaste import ocr_trust
 from splitpaste.logging_setup import get_logger
 from splitpaste.storage import get_app_data_dir
 
@@ -34,6 +40,87 @@ RAPIDOCR_DOWNLOAD_MIRRORS: tuple[tuple[str, str], ...] = (
 SEVEN_ZIP_EXTRACTOR_URL = "https://www.7-zip.org/a/7zr.exe"
 
 ProgressCallback = Callable[[int, int], None]
+TRUST_UNAVAILABLE = "此版本缺少可信校验清单，高精度识别的下载、导入和运行已禁用。可使用系统识别。"
+
+
+def _valid_digest(value: str) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def trust_available(suffix: str | None = None) -> bool:
+    formats = (suffix,) if suffix else (".zip", ".7z")
+    return bool(ocr_trust.PACK_FILE_SHA256) and all(
+        _valid_digest(digest) for digest in ocr_trust.PACK_FILE_SHA256.values()
+    ) and any(
+        _valid_digest(ocr_trust.ARCHIVE_SHA256.get(fmt, ""))
+        and (fmt != ".7z" or _valid_digest(ocr_trust.EXTRACTOR_SHA256))
+        for fmt in formats
+    )
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("已取消 OCR 操作")
+
+
+def _require_digest(path: Path, expected: str, cancel_event: threading.Event | None = None) -> None:
+    if not _valid_digest(expected):
+        raise ValueError(TRUST_UNAVAILABLE)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            _check_cancel(cancel_event)
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise ValueError(f"{path.name} 的可信 SHA-256 校验未通过")
+
+
+def _is_reparse(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _verify_tree(root: Path, cancel_event: threading.Event | None = None) -> Path:
+    if not trust_available():
+        raise ValueError(TRUST_UNAVAILABLE)
+    files = set()
+    paths = [root]
+    for path in paths:
+        _check_cancel(cancel_event)
+        if _is_reparse(path):
+            raise ValueError("资源包包含无法验证的文件链接")
+        if path.is_dir():
+            paths.extend(path.iterdir())
+        elif path.is_file():
+            relative = path.relative_to(root).as_posix()
+            _require_digest(path, ocr_trust.PACK_FILE_SHA256.get(relative, ""), cancel_event)
+            files.add(relative)
+        else:
+            raise ValueError("资源包包含非普通文件")
+    if files != set(ocr_trust.PACK_FILE_SHA256):
+        raise ValueError("资源包文件清单不完整")
+    exe = find_rapidocr_exe(root)
+    if exe is None or exe.relative_to(root).as_posix() not in files or not (exe.parent / "models").is_dir():
+        raise ValueError("资源包缺少程序或模型目录")
+    return exe
+
+
+def verified_rapidocr_exe(cancel_event: threading.Event | None = None) -> Path:
+    if not trust_available():
+        raise ValueError(TRUST_UNAVAILABLE)
+    root = get_rapidocr_dir()
+    if not root.exists():
+        raise ValueError("未安装高精度资源包，可改用系统识别")
+    return _verify_tree(root, cancel_event)
+
+
+def clean_process_env() -> dict[str, str]:
+    env = os.environ.copy()
+    system_root = env.get("SystemRoot", r"C:\Windows")
+    env["PATH"] = str(Path(system_root) / "System32") + os.pathsep + system_root
+    return env
 
 
 def get_ocr_dir() -> Path:
@@ -63,7 +150,7 @@ def find_rapidocr_exe(root: Path | None = None) -> Path | None:
 
 def is_rapidocr_installed(root: Path | None = None) -> bool:
     exe = find_rapidocr_exe(root)
-    return exe is not None and (exe.parent / "models").is_dir()
+    return trust_available() and exe is not None and (exe.parent / "models").is_dir()
 
 
 def remove_rapidocr_pack(root: Path | None = None) -> None:
@@ -84,7 +171,7 @@ def _download_file_winhttp(
         raise RuntimeError("仅支持在 Windows 上使用内置下载器")
 
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError(f"不支持的下载地址：{url}")
 
     winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
@@ -97,8 +184,7 @@ def _download_file_winhttp(
     WINHTTP_QUERY_CONTENT_LENGTH = 5
     WINHTTP_QUERY_FLAG_NUMBER = 0x20000000
     WINHTTP_OPTION_REDIRECT_POLICY = 88
-    WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS = 2
-    WINHTTP_OPTION_SECURITY_FLAGS = 31
+    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP = 1
 
     winhttp.WinHttpOpen.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
@@ -171,7 +257,7 @@ def _download_file_winhttp(
         if not request:
             raise OSError(f"无法创建请求 (WinHTTP {ctypes.get_last_error()})")
 
-        redirect_policy = wintypes.DWORD(WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS)
+        redirect_policy = wintypes.DWORD(WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP)
         winhttp.WinHttpSetOption(
             request,
             WINHTTP_OPTION_REDIRECT_POLICY,
@@ -248,58 +334,45 @@ def _download_file_winhttp(
             winhttp.WinHttpCloseHandle(session)
 
 
-def _find_7z_extractor(ocr_dir: Path) -> Path | None:
-    local_7zr = ocr_dir / "7zr.exe"
-    if local_7zr.is_file():
-        return local_7zr
-    for cmd in ("7z", "7za", "7zr"):
-        found = shutil.which(cmd)
-        if found:
-            return Path(found)
-    for candidate in (
-        Path(r"C:\Program Files\7-Zip\7z.exe"),
-        Path(r"C:\Program Files (x86)\7-Zip\7z.exe"),
-    ):
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def _extract_zip(archive: Path, dest: Path) -> None:
     dest_resolved = dest.resolve()
     with zipfile.ZipFile(archive, "r") as zf:
         for member in zf.infolist():
             target = (dest_resolved / member.filename).resolve()
-            if not str(target).startswith(str(dest_resolved)):
-                raise ValueError(f"压缩包包含非法路径：{member.filename}")
+            if not target.is_relative_to(dest_resolved):
+                raise ValueError("压缩包包含超出安装目录的路径")
         zf.extractall(dest_resolved)
 
 
 def _extract_7z(
     archive: Path,
     dest: Path,
-    ocr_dir: Path,
+    work_dir: Path,
+    cache_dir: Path,
     *,
     cancel_event: threading.Event | None = None,
 ) -> None:
-    extractor = _find_7z_extractor(ocr_dir)
-    if extractor is None:
-        extractor = ocr_dir / "7zr.exe"
+    if not _valid_digest(ocr_trust.EXTRACTOR_SHA256):
+        raise ValueError(TRUST_UNAVAILABLE)
+    extractor = work_dir / "7zr.exe"
+    cached = cache_dir / "7zr.exe"
+    if cached.is_file():
+        shutil.copyfile(cached, extractor)
+    else:
         _download_file_winhttp(SEVEN_ZIP_EXTRACTOR_URL, extractor, cancel_event=cancel_event)
-
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(
+    _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event)
+    _check_cancel(cancel_event)
+    result = subprocess.run(
         [str(extractor), "x", str(archive), f"-o{dest}", "-y"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=creationflags,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=work_dir,
+        env=clean_process_env(),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         timeout=180,
     )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:]
-        raise RuntimeError(f"解压 7z 资源包失败：{detail[0] if detail else proc.returncode}")
+    if result.returncode != 0:
+        raise RuntimeError(f"解压 7z 资源包失败（退出代码 {result.returncode}）")
 
 
 def install_rapidocr_archive(
@@ -308,39 +381,44 @@ def install_rapidocr_archive(
     ocr_dir: Path | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Extract a .zip or .7z RapidOCR-json archive into *ocr_dir*/rapidocr and verify it."""
+    """Validate a private archive snapshot before extraction, and all files before install."""
+    suffix = archive.suffix.lower()
+    if suffix not in (".zip", ".7z"):
+        raise ValueError("仅支持已列入可信清单的 .7z 或 .zip 资源包")
+    if not trust_available(suffix):
+        raise ValueError(TRUST_UNAVAILABLE)
+    _check_cancel(cancel_event)
     base = ocr_dir or get_ocr_dir()
     base.mkdir(parents=True, exist_ok=True)
-    staging = base / "rapidocr.staging"
     final_dir = base / "rapidocr"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True, exist_ok=True)
-
-    try:
-        suffix = archive.suffix.lower()
+    with TemporaryDirectory(prefix="verify-", dir=base) as tmp:
+        work_dir = Path(tmp)
+        snapshot = work_dir / ("archive" + suffix)
+        shutil.copyfile(archive, snapshot)
+        _require_digest(snapshot, ocr_trust.ARCHIVE_SHA256[suffix], cancel_event)
+        staging = work_dir / "rapidocr.new"
+        staging.mkdir()
         if suffix == ".zip":
-            _extract_zip(archive, staging)
-        elif suffix == ".7z":
-            _extract_7z(archive, staging, base, cancel_event=cancel_event)
+            _extract_zip(snapshot, staging)
         else:
-            raise ValueError("仅支持 .7z 或 .zip 格式的 RapidOCR-json 资源包")
-
-        exe = find_rapidocr_exe(staging)
-        if exe is None or not (exe.parent / "models").is_dir():
-            raise ValueError("压缩包中未找到 RapidOCR-json.exe 或 models 模型目录")
-
+            _extract_7z(snapshot, staging, work_dir, base, cancel_event=cancel_event)
+        relative_exe = _verify_tree(staging, cancel_event).relative_to(staging)
+        _check_cancel(cancel_event)
+        previous = base / f"{work_dir.name}-rapidocr-backup"
         if final_dir.exists():
-            shutil.rmtree(final_dir)
-        staging.rename(final_dir)
-        installed_exe = find_rapidocr_exe(final_dir)
-        if installed_exe is None:
-            raise RuntimeError("资源包安装后校验失败")
-        return installed_exe
-    except Exception:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        raise
+            final_dir.rename(previous)
+        try:
+            staging.rename(final_dir)
+        except OSError:
+            if previous.exists():
+                try:
+                    previous.rename(final_dir)
+                except OSError:
+                    raise OSError(f"恢复旧资源包失败，备份保留在 {previous}") from None
+            raise
+        if previous.exists():
+            shutil.rmtree(previous, ignore_errors=True)
+        return final_dir / relative_exe
 
 
 class OcrPackDownloadWorker(QThread):
@@ -370,7 +448,7 @@ class OcrPackDownloadWorker(QThread):
         downloaded_file: Path | None = None
         try:
             if self._archive_path is not None:
-                self.progress.emit(0, 0, "正在解压本地资源包…")
+                self.progress.emit(0, 0, "正在验证本地资源包…")
                 install_rapidocr_archive(
                     self._archive_path,
                     ocr_dir=self._ocr_dir,
@@ -379,6 +457,8 @@ class OcrPackDownloadWorker(QThread):
                 self.finished_pack.emit(True, "高精度图片识别资源包已导入并就绪")
                 return
 
+            if not trust_available(".7z"):
+                raise ValueError(TRUST_UNAVAILABLE)
             self._ocr_dir.mkdir(parents=True, exist_ok=True)
             downloaded_file = self._ocr_dir / f"RapidOCR-json_{RAPIDOCR_PACK_VERSION}.7z"
             errors: list[str] = []
@@ -405,6 +485,7 @@ class OcrPackDownloadWorker(QThread):
                         progress=_on_progress,
                         cancel_event=self._cancel,
                     )
+                    _require_digest(downloaded_file, ocr_trust.ARCHIVE_SHA256[".7z"], self._cancel)
                     downloaded_ok = True
                     break
                 except InterruptedError:
