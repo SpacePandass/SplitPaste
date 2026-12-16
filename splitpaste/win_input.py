@@ -280,8 +280,14 @@ def left_mouse_held() -> bool:
     return bool(IS_WINDOWS and user32.GetAsyncKeyState(0x01) & 0x8000)
 
 
-def apply_no_activate_style(hwnd: int, always_on_top: bool = True, *, no_activate: bool | None = None) -> None:
-    """Allow taskbar activation when unpinned. Mouse clicks use WM_MOUSEACTIVATE."""
+def apply_no_activate_style(
+    hwnd: int,
+    always_on_top: bool = True,
+    *,
+    no_activate: bool | None = None,
+    tool_window: bool = True,
+) -> None:
+    """Configure floating tool window style without taskbar button. Mouse clicks use WM_MOUSEACTIVATE."""
     if not IS_WINDOWS or not hwnd:
         return
 
@@ -289,8 +295,12 @@ def apply_no_activate_style(hwnd: int, always_on_top: bool = True, *, no_activat
     style = _GetWindowLongPtr(hwnd, GWL_STYLE)
     _SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_SYSMENU | WS_MINIMIZEBOX)
     ex_style = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
-    ex_style &= ~WS_EX_TOOLWINDOW
-    ex_style |= WS_EX_APPWINDOW
+    if tool_window:
+        ex_style &= ~WS_EX_APPWINDOW
+        ex_style |= WS_EX_TOOLWINDOW
+    else:
+        ex_style &= ~WS_EX_TOOLWINDOW
+        ex_style |= WS_EX_APPWINDOW
     ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
     if always_on_top:
         ex_style |= WS_EX_TOPMOST
@@ -492,3 +502,51 @@ def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
         return asyncio.run(_fetch())
     except Exception:
         return []
+
+
+_RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_REG_NAME = "SplitPaste"
+
+
+def auto_start_command() -> str:
+    """Build the command registered under Windows Run for startup launch."""
+    from pathlib import Path
+
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    entry = Path(__file__).resolve().parents[1] / "main.py"
+    return f'"{sys.executable}" "{entry}"'
+
+
+def is_auto_start_enabled() -> bool:
+    """Return True if SplitPaste is registered to launch at Windows sign-in."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, _RUN_REG_NAME)
+            return bool(isinstance(value, str) and value.strip())
+    except OSError:
+        return False
+
+
+def set_auto_start(enabled: bool) -> bool:
+    """Enable or disable SplitPaste startup launch in HKCU Run."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import winreg
+
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, _RUN_REG_NAME, 0, winreg.REG_SZ, auto_start_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, _RUN_REG_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False

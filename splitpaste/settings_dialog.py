@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import uuid
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPainter
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -30,18 +32,21 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QStyle,
+    QStyledItemDelegate,
     QStyleOptionButton,
     QStyleOptionComboBox,
     QStyleOptionSpinBox,
+    QStyleOptionViewItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from splitpaste.config import AppConfig
-from splitpaste.appearance import Appearance
+from splitpaste.appearance import Appearance, CUSTOM_PRESET_PREFIX, CustomThemePreset
 from splitpaste.appearance_editor import AppearanceEditor, AppearancePreview
 from splitpaste.background import BackgroundRenderer, import_background
+from splitpaste.i18n import LANGUAGES, tr
 from splitpaste.icons import glyph
 from splitpaste.logging_setup import get_log_dir, get_logger
 from splitpaste.ocr import shutdown_ocr_engines
@@ -60,7 +65,24 @@ from splitpaste.ocr_pack import (
 from splitpaste.storage import get_app_data_dir
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.themes import CUSTOM_THEME, THEMES, builtin_appearance, import_theme, reload_themes
-from splitpaste.win_input import parse_hotkey
+from splitpaste.win_input import parse_hotkey, set_auto_start
+
+
+class CheckIndicatorDelegate(QStyledItemDelegate):
+    """Paint the same crisp vector tick on checkable QListWidget items."""
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)
+        if index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            widget = opt.widget
+            style = widget.style() if widget else QApplication.style()
+            rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget)
+            if rect.isValid() and widget is not None:
+                tick = getattr(widget.window(), "tick", None)
+                if tick is not None:
+                    tick.paint(painter, rect)
 
 
 class ThemeCheckBox(QCheckBox):
@@ -109,6 +131,10 @@ class SettingsDialog(QDialog):
         self._result_config = replace(config)
         self._main_appearance = Appearance.from_value(config.main_appearance)
         self._settings_appearance = Appearance.from_value(config.settings_appearance)
+        self._saved_presets: list[CustomThemePreset] = [
+            CustomThemePreset.from_value(item) for item in config.saved_custom_themes
+        ]
+        self._syncing_presets = False
         self._editing_target = 'main'
         self._custom_loading = False
         self._independent_initialized = config.custom_independent_initialized or not config.custom_shared
@@ -127,7 +153,7 @@ class SettingsDialog(QDialog):
 
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
-        self.setMinimumWidth(520)
+        self.setMinimumSize(520, 420)
         self.resize(800, 620)
 
         self._build_ui()
@@ -154,6 +180,7 @@ class SettingsDialog(QDialog):
         self.theme_notice.setWordWrap(True)
         self._populate_themes(self._initial_config.theme, reload_themes())
         self.theme_combo.currentIndexChanged.connect(self._on_theme_preview)
+        self.theme_combo.activated.connect(self._on_theme_activated)
         theme_row = QHBoxLayout()
         theme_row.addWidget(self.theme_combo, 1)
         import_btn = QPushButton("导入主题…")
@@ -167,17 +194,6 @@ class SettingsDialog(QDialog):
         form_general.addRow("界面主题：", theme_row)
         form_general.addRow("", self.theme_notice)
 
-        opacity_row = QHBoxLayout()
-        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.opacity_slider.setRange(50, 100)
-        self.opacity_slider.setSingleStep(5)
-        self.opacity_label = QLabel("100%")
-        self.opacity_label.setFixedWidth(40)
-        self.opacity_slider.valueChanged.connect(self._update_opacity_label)
-        opacity_row.addWidget(self.opacity_slider, stretch=1)
-        opacity_row.addWidget(self.opacity_label)
-        form_general.addRow("窗口透明度：", opacity_row)
-
         self.chk_always_on_top = ThemeCheckBox("启动时保持窗口置顶（点击不抢焦点）")
         form_general.addRow("", self.chk_always_on_top)
 
@@ -187,30 +203,53 @@ class SettingsDialog(QDialog):
         self.chk_edge_click = ThemeCheckBox("贴边隐藏时只在点击影子后展开（防误触）")
         form_general.addRow("", self.chk_edge_click)
 
-        self.close_action_combo = ThemeComboBox()
-        self.close_action_combo.addItem("最小化隐藏到托盘（关闭任务栏图标，不退出）", "minimize")
-        self.close_action_combo.addItem("直接退出程序", "exit")
-        form_general.addRow("关闭按钮动作：", self.close_action_combo)
+        self.chk_rotation = ThemeCheckBox("启用主题轮转队列（支持内置与已保存的自定义主题）")
+        self.chk_rotation.toggled.connect(self._on_rotation_toggled)
+        form_general.addRow("主题轮转：", self.chk_rotation)
 
-        log_row = QHBoxLayout()
-        self.log_folder_btn = QPushButton("打开日志目录")
-        self.log_folder_btn.setObjectName("SecondaryActionBtn")
-        self.log_folder_btn.setToolTip("打开用户目录中的错误日志文件夹（仅记录 error 级别日志）")
-        self.log_folder_btn.clicked.connect(self._open_log_folder)
-        log_row.addWidget(self.log_folder_btn)
-        log_hint = QLabel("仅记录错误日志")
-        log_hint.setObjectName("HintText")
-        log_row.addWidget(log_hint)
-        log_row.addStretch()
-        form_general.addRow("错误日志：", log_row)
+        rot_row = QHBoxLayout()
+        self.rotation_trigger_combo = ThemeComboBox()
+        self.rotation_trigger_combo.addItem("每次唤出窗口时", "window_open")
+        self.rotation_trigger_combo.addItem("按时间间隔", "interval")
+        self.rotation_trigger_combo.currentIndexChanged.connect(self._on_rotation_toggled)
+        rot_row.addWidget(self.rotation_trigger_combo, 1)
+        self.rotation_interval_spin = ThemeSpinBox()
+        self.rotation_interval_spin.setRange(1, 1440)
+        self.rotation_interval_spin.setSuffix(" 分钟")
+        rot_row.addWidget(self.rotation_interval_spin)
+        self.rotation_mode_combo = ThemeComboBox()
+        self.rotation_mode_combo.addItem("顺序轮换", "sequential")
+        self.rotation_mode_combo.addItem("随机轮换", "random")
+        rot_row.addWidget(self.rotation_mode_combo)
+        form_general.addRow("轮转方式：", rot_row)
 
-        self.tabs.addTab(tab_general, "外观与窗口")
+        self.rotation_list = QListWidget()
+        self.rotation_list.setItemDelegate(CheckIndicatorDelegate(self.rotation_list))
+        self.rotation_list.setMaximumHeight(136)
+        form_general.addRow("轮转队列：", self.rotation_list)
+
+        rot_btn_row = QHBoxLayout()
+        for label, slot in (
+            ("上移", lambda: self._move_rotation_item(-1)),
+            ("下移", lambda: self._move_rotation_item(1)),
+            ("全选图片主题", self._select_image_themes_for_rotation),
+            ("清空勾选", self._clear_rotation_selection),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("SecondaryActionBtn")
+            btn.clicked.connect(slot)
+            rot_btn_row.addWidget(btn)
+        rot_btn_row.addStretch()
+        form_general.addRow("", rot_btn_row)
+
+        self.tabs.addTab(self._wrap_tab_scroll(tab_general), "外观与窗口")
 
         # --- Tab 2: Splitting ---
         tab_split = QWidget()
         form_split = QFormLayout(tab_split)
         form_split.setContentsMargins(10, 12, 10, 12)
         form_split.setSpacing(10)
+        form_split.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         delim_box = QHBoxLayout()
         self.chk_comma = ThemeCheckBox("逗号 (, ，)")
@@ -239,6 +278,7 @@ class SettingsDialog(QDialog):
         self.chk_literal = ThemeCheckBox("完整匹配（取消勾选可逐字符批量添加）")
         form_split.addRow("", self.chk_literal)
         self.delimiter_list = QListWidget()
+        self.delimiter_list.setItemDelegate(CheckIndicatorDelegate(self.delimiter_list))
         self.delimiter_list.setFixedHeight(78)
         self.delimiter_list.setToolTip("勾选启用，取消勾选停用。选中某一行可删除。")
         form_split.addRow("已配置：", self.delimiter_list)
@@ -321,13 +361,14 @@ class SettingsDialog(QDialog):
         self.chk_persist_history = ThemeCheckBox("明文保存历史；关闭不删旧文件（托盘可清除）")
         form_split.addRow("", self.chk_persist_history)
 
-        self.tabs.addTab(tab_split, "拆分与历史")
+        self.tabs.addTab(self._wrap_tab_scroll(tab_split), "拆分与历史")
 
         # --- Tab 3: Paste & Hotkeys ---
         tab_paste = QWidget()
         form_paste = QFormLayout(tab_paste)
         form_paste.setContentsMargins(10, 12, 10, 12)
         form_paste.setSpacing(10)
+        form_paste.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         self.post_key_combo = ThemeComboBox()
         self.post_key_combo.addItem("Tab（下一输入框 / 单元格）", "tab")
@@ -372,35 +413,48 @@ class SettingsDialog(QDialog):
         hotkey_hint.setObjectName("HintText")
         form_paste.addRow("", hotkey_hint)
 
-        self.tabs.addTab(tab_paste, "粘贴与快捷键")
+        self.tabs.addTab(self._wrap_tab_scroll(tab_paste), "粘贴与快捷键")
 
         # --- Footer buttons ---
         self._build_custom_tab()
+        self._build_system_tab()
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
-        reset_btn = QPushButton("恢复默认")
-        reset_btn.setObjectName("SecondaryActionBtn")
-        reset_btn.clicked.connect(self._reset_defaults)
-        btn_row.addWidget(reset_btn)
+        self.reset_defaults_btn = QPushButton("恢复默认")
+        self.reset_defaults_btn.setObjectName("SecondaryActionBtn")
+        self.reset_defaults_btn.clicked.connect(self._reset_defaults)
+        btn_row.addWidget(self.reset_defaults_btn)
 
         btn_row.addStretch()
 
-        cancel_btn = QPushButton("取消")
-        cancel_btn.setObjectName("SecondaryActionBtn")
-        cancel_btn.clicked.connect(self.reject)
-        btn_row.addWidget(cancel_btn)
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.setObjectName("SecondaryActionBtn")
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(self.cancel_btn)
 
-        save_btn = QPushButton("保存并应用")
-        save_btn.setObjectName("PrimaryActionBtn")
-        save_btn.clicked.connect(self._on_save)
-        btn_row.addWidget(save_btn)
+        self.save_btn = QPushButton("保存并应用")
+        self.save_btn.setObjectName("PrimaryActionBtn")
+        self.save_btn.clicked.connect(self._on_save)
+        btn_row.addWidget(self.save_btn)
 
         root.addLayout(btn_row)
         # Enter in the delimiter editor adds a rule without submitting the dialog.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
+
+    @staticmethod
+    def _wrap_tab_scroll(page: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setObjectName("CustomAppearanceScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        page.setObjectName("CustomAppearancePage")
+        page.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(page)
+        return scroll
 
     def _build_custom_tab(self):
         scroll = QScrollArea()
@@ -410,6 +464,28 @@ class SettingsDialog(QDialog):
         page = QWidget()
         page.setObjectName('CustomAppearancePage')
         layout = QVBoxLayout(page)
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel('已存主题'))
+        self.custom_preset_combo = ThemeComboBox()
+        self.custom_preset_combo.currentIndexChanged.connect(self._on_custom_preset_selected)
+        preset_row.addWidget(self.custom_preset_combo, 1)
+        self.btn_save_new_preset = QPushButton('另存为新主题…')
+        self.btn_save_new_preset.setObjectName('SecondaryActionBtn')
+        self.btn_save_new_preset.clicked.connect(self._save_as_new_preset)
+        preset_row.addWidget(self.btn_save_new_preset)
+        self.btn_update_preset = QPushButton('更新')
+        self.btn_update_preset.setObjectName('SecondaryActionBtn')
+        self.btn_update_preset.clicked.connect(self._update_current_preset)
+        preset_row.addWidget(self.btn_update_preset)
+        self.btn_rename_preset = QPushButton('重命名…')
+        self.btn_rename_preset.setObjectName('SecondaryActionBtn')
+        self.btn_rename_preset.clicked.connect(self._rename_current_preset)
+        preset_row.addWidget(self.btn_rename_preset)
+        self.btn_delete_preset = QPushButton('删除')
+        self.btn_delete_preset.setObjectName('SecondaryActionBtn')
+        self.btn_delete_preset.clicked.connect(self._delete_current_preset)
+        preset_row.addWidget(self.btn_delete_preset)
+        layout.addLayout(preset_row)
         self.chk_custom_shared = ThemeCheckBox('统一外观（主悬浮窗与设置窗口共用）')
         self.chk_custom_shared.setChecked(True)
         layout.addWidget(self.chk_custom_shared)
@@ -455,6 +531,83 @@ class SettingsDialog(QDialog):
         self.appearance_editor.changed.connect(self._on_appearance_changed)
         self.custom_target.currentIndexChanged.connect(self._on_custom_target_changed)
         self.chk_custom_shared.toggled.connect(self._on_custom_shared_changed)
+
+    def _build_system_tab(self) -> None:
+        tab_system = QWidget()
+        form_system = QFormLayout(tab_system)
+        form_system.setContentsMargins(10, 12, 10, 12)
+        form_system.setSpacing(12)
+        form_system.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        self.language_combo = ThemeComboBox()
+        for code, label in LANGUAGES:
+            self.language_combo.addItem(label, code)
+        self.language_combo.currentIndexChanged.connect(self._apply_dialog_language)
+        form_system.addRow("界面语言：", self.language_combo)
+
+        self.chk_auto_start = ThemeCheckBox("开机自动启动 SplitPaste（随 Windows 登录启动）")
+        form_system.addRow("开机自启：", self.chk_auto_start)
+        auto_start_hint = QLabel("写入当前用户启动项，一般无需管理员权限；若被安全软件拦截可放行。")
+        auto_start_hint.setWordWrap(True)
+        form_system.addRow("", auto_start_hint)
+
+        self.close_action_combo = ThemeComboBox()
+        self.close_action_combo.addItem("最小化隐藏到托盘（关闭任务栏图标，不退出）", "minimize")
+        self.close_action_combo.addItem("直接退出程序", "exit")
+        form_system.addRow("退出行为：", self.close_action_combo)
+
+        opacity_row = QHBoxLayout()
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setRange(50, 100)
+        self.opacity_slider.setSingleStep(5)
+        self.opacity_label = QLabel("100%")
+        self.opacity_label.setFixedWidth(40)
+        self.opacity_slider.valueChanged.connect(self._update_opacity_label)
+        opacity_row.addWidget(self.opacity_slider, stretch=1)
+        opacity_row.addWidget(self.opacity_label)
+        form_system.addRow("程序窗口整体透明度：", opacity_row)
+
+        log_row = QHBoxLayout()
+        self.log_folder_btn = QPushButton("打开日志目录")
+        self.log_folder_btn.setObjectName("SecondaryActionBtn")
+        self.log_folder_btn.setToolTip("打开用户目录中的错误日志文件夹（仅记录 error 级别日志）")
+        self.log_folder_btn.clicked.connect(self._open_log_folder)
+        log_row.addWidget(self.log_folder_btn)
+        self.data_folder_btn = QPushButton("打开数据目录")
+        self.data_folder_btn.setObjectName("SecondaryActionBtn")
+        self.data_folder_btn.setToolTip("打开配置、历史与自定义主题所在目录")
+        self.data_folder_btn.clicked.connect(self._open_data_folder)
+        log_row.addWidget(self.data_folder_btn)
+        log_row.addStretch()
+        form_system.addRow("日志与数据：", log_row)
+        log_hint = QLabel("注：程序仅记录 error 级别错误日志，常规操作不落盘。")
+        log_hint.setWordWrap(True)
+        form_system.addRow("", log_hint)
+
+        self.tabs.addTab(self._wrap_tab_scroll(tab_system), "系统设置")
+
+    def _apply_dialog_language(self) -> None:
+        if not hasattr(self, "language_combo"):
+            return
+        lang = str(self.language_combo.currentData() or "zh_CN")
+        self.setWindowTitle(tr("settings_title", lang))
+        tab_keys = ("tab_appearance", "tab_split", "tab_paste", "tab_custom", "tab_system")
+        for idx, key in enumerate(tab_keys):
+            if idx < self.tabs.count():
+                self.tabs.setTabText(idx, tr(key, lang))
+        self.reset_defaults_btn.setText(tr("btn_reset_defaults", lang))
+        self.cancel_btn.setText(tr("btn_cancel", lang))
+        self.save_btn.setText(tr("btn_save", lang))
+
+    def _open_data_folder(self) -> None:
+        folder = get_app_data_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        except OSError:
+            pass
+        self._info_dialog("无法打开数据目录", str(folder), warning=True)
 
     def _store_editor(self):
         if not hasattr(self, 'appearance_editor'):
@@ -509,6 +662,209 @@ class SettingsDialog(QDialog):
         self._custom_loading = False
         self._refresh_custom_previews()
 
+    def _find_saved_preset(self, preset_id: str) -> CustomThemePreset | None:
+        for preset in self._saved_presets:
+            if preset.preset_id == preset_id:
+                return preset
+        return None
+
+    def _refresh_custom_presets_ui(self, selected_id: str = '') -> None:
+        if not hasattr(self, 'custom_preset_combo'):
+            return
+        self._syncing_presets = True
+        try:
+            current = selected_id or str(self.custom_preset_combo.currentData() or '')
+            self.custom_preset_combo.clear()
+            self.custom_preset_combo.addItem('当前临时自定义', '')
+            for preset in self._saved_presets:
+                self.custom_preset_combo.addItem(preset.name, preset.preset_id)
+            idx = self.custom_preset_combo.findData(current)
+            self.custom_preset_combo.setCurrentIndex(max(0, idx))
+            has_sel = bool(self.custom_preset_combo.currentData())
+            self.btn_update_preset.setEnabled(has_sel)
+            self.btn_rename_preset.setEnabled(has_sel)
+            self.btn_delete_preset.setEnabled(has_sel)
+        finally:
+            self._syncing_presets = False
+
+    def _on_custom_preset_selected(self) -> None:
+        if self._syncing_presets:
+            return
+        pid = str(self.custom_preset_combo.currentData() or '')
+        has_sel = bool(pid)
+        self.btn_update_preset.setEnabled(has_sel)
+        self.btn_rename_preset.setEnabled(has_sel)
+        self.btn_delete_preset.setEnabled(has_sel)
+        preset = self._find_saved_preset(pid)
+        if preset is None:
+            return
+        self._custom_loading = True
+        self._main_appearance = Appearance.from_value(preset.main_appearance)
+        self._settings_appearance = Appearance.from_value(preset.settings_appearance)
+        self._independent_initialized = not preset.custom_shared
+        self.chk_custom_shared.setChecked(preset.custom_shared)
+        self.custom_target.setEnabled(not preset.custom_shared)
+        self.custom_target.setCurrentIndex(0)
+        self._editing_target = 'main'
+        self._sync_editor_target_size()
+        self.appearance_editor.set_appearance(self._main_appearance)
+        self._custom_loading = False
+        idx = self.theme_combo.findData(preset.theme_key)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self._refresh_custom_previews()
+
+    def _import_preset_images(self, main: Appearance, settings: Appearance) -> tuple[Appearance, Appearance]:
+        directory = get_app_data_dir() / 'backgrounds'
+        if main.image_path and Path(main.image_path).is_file():
+            main = replace(main, image_path=import_background(main.image_path, directory))
+        if settings.image_path and Path(settings.image_path).is_file():
+            settings = replace(settings, image_path=import_background(settings.image_path, directory))
+        return main, settings
+
+    def _save_as_new_preset(self) -> None:
+        self._store_editor()
+        default_name = f"主题 {chr(65 + len(self._saved_presets))}" if len(self._saved_presets) < 26 else f"主题 {len(self._saved_presets) + 1}"
+        name, ok = QInputDialog.getText(self, "另存为新自定义主题", "主题名称：", text=default_name)
+        if not ok:
+            return
+        clean_name = name.strip()[:40]
+        if not clean_name:
+            return
+        try:
+            main, settings = self._import_preset_images(self._main_appearance, self._settings_appearance)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            return
+        self._main_appearance = main
+        self._settings_appearance = settings
+        preset = CustomThemePreset(
+            preset_id=uuid.uuid4().hex[:8],
+            name=clean_name,
+            custom_shared=self.chk_custom_shared.isChecked(),
+            main_appearance=main,
+            settings_appearance=settings,
+        ).sanitized()
+        self._saved_presets.append(preset)
+        self._refresh_custom_presets_ui(preset.preset_id)
+        self._populate_themes(preset.theme_key, [])
+        self._populate_rotation_list(self._rotation_queue_state())
+        self._on_theme_preview()
+
+    def _update_current_preset(self) -> None:
+        pid = str(self.custom_preset_combo.currentData() or '')
+        preset = self._find_saved_preset(pid)
+        if preset is None:
+            return
+        self._store_editor()
+        try:
+            main, settings = self._import_preset_images(self._main_appearance, self._settings_appearance)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            return
+        self._main_appearance = main
+        self._settings_appearance = settings
+        idx = self._saved_presets.index(preset)
+        self._saved_presets[idx] = replace(
+            preset,
+            custom_shared=self.chk_custom_shared.isChecked(),
+            main_appearance=main,
+            settings_appearance=settings,
+        ).sanitized()
+        self._refresh_custom_previews()
+
+    def _rename_current_preset(self) -> None:
+        pid = str(self.custom_preset_combo.currentData() or '')
+        preset = self._find_saved_preset(pid)
+        if preset is None:
+            return
+        name, ok = QInputDialog.getText(self, "重命名自定义主题", "新名称：", text=preset.name)
+        if not ok or not name.strip():
+            return
+        idx = self._saved_presets.index(preset)
+        updated = replace(preset, name=name.strip()[:40]).sanitized()
+        self._saved_presets[idx] = updated
+        selected_theme = str(self.theme_combo.currentData() or 'light')
+        self._refresh_custom_presets_ui(updated.preset_id)
+        self._populate_themes(selected_theme, [])
+        self._populate_rotation_list(self._rotation_queue_state())
+
+    def _delete_current_preset(self) -> None:
+        pid = str(self.custom_preset_combo.currentData() or '')
+        preset = self._find_saved_preset(pid)
+        if preset is None:
+            return
+        removed_key = preset.theme_key
+        self._saved_presets = [p for p in self._saved_presets if p.preset_id != pid]
+        selected_theme = str(self.theme_combo.currentData() or 'light')
+        if selected_theme == removed_key:
+            selected_theme = CUSTOM_THEME
+        queue = [k for k in self._rotation_queue_state() if k != removed_key]
+        self._refresh_custom_presets_ui('')
+        self._populate_themes(selected_theme, [])
+        self._populate_rotation_list(queue)
+        self._on_theme_preview()
+
+    def _on_rotation_toggled(self) -> None:
+        if not hasattr(self, 'chk_rotation'):
+            return
+        enabled = self.chk_rotation.isChecked()
+        is_interval = self.rotation_trigger_combo.currentData() == "interval"
+        self.rotation_trigger_combo.setEnabled(enabled)
+        self.rotation_interval_spin.setEnabled(enabled and is_interval)
+        self.rotation_mode_combo.setEnabled(enabled)
+        self.rotation_list.setEnabled(enabled)
+
+    def _populate_rotation_list(self, queue: list[str]) -> None:
+        if not hasattr(self, 'rotation_list'):
+            return
+        available: dict[str, str] = {key: label for key, (label, _) in THEMES.items()}
+        for preset in self._saved_presets:
+            available[preset.theme_key] = f"自定义 · {preset.name}"
+        self.rotation_list.clear()
+        added: set[str] = set()
+        for key in queue:
+            if key in available and key not in added:
+                item = QListWidgetItem(available[key], self.rotation_list)
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                item.setCheckState(Qt.CheckState.Checked)
+                added.add(key)
+        for key, label in available.items():
+            if key not in added:
+                item = QListWidgetItem(label, self.rotation_list)
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                item.setCheckState(Qt.CheckState.Unchecked)
+
+    def _rotation_queue_state(self) -> list[str]:
+        if not hasattr(self, 'rotation_list'):
+            return []
+        result: list[str] = []
+        for i in range(self.rotation_list.count()):
+            item = self.rotation_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                result.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        return result
+
+    def _move_rotation_item(self, delta: int) -> None:
+        row = self.rotation_list.currentRow()
+        target = row + delta
+        if row < 0 or target < 0 or target >= self.rotation_list.count():
+            return
+        item = self.rotation_list.takeItem(row)
+        self.rotation_list.insertItem(target, item)
+        self.rotation_list.setCurrentRow(target)
+
+    def _select_image_themes_for_rotation(self) -> None:
+        for i in range(self.rotation_list.count()):
+            item = self.rotation_list.item(i)
+            key = str(item.data(Qt.ItemDataRole.UserRole))
+            checked = builtin_appearance(key) is not None or key.startswith(CUSTOM_PRESET_PREFIX)
+            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+    def _clear_rotation_selection(self) -> None:
+        for i in range(self.rotation_list.count()):
+            self.rotation_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+
     def _refresh_custom_previews(self):
         if not hasattr(self, 'main_preview'):
             return
@@ -538,6 +894,11 @@ class SettingsDialog(QDialog):
                 self._custom_body.setDirection(direction)
 
     def _load_values(self, cfg: AppConfig) -> None:
+        lang_idx = self.language_combo.findData(cfg.language)
+        self.language_combo.setCurrentIndex(max(0, lang_idx))
+        self.chk_auto_start.setChecked(cfg.auto_start)
+        self._apply_dialog_language()
+
         theme_idx = self.theme_combo.findData(cfg.theme)
         self.theme_combo.setCurrentIndex(max(0, theme_idx))
 
@@ -591,12 +952,29 @@ class SettingsDialog(QDialog):
         self._custom_loading = True
         self._main_appearance = Appearance.from_value(cfg.main_appearance)
         self._settings_appearance = Appearance.from_value(cfg.settings_appearance)
+        self._saved_presets = [CustomThemePreset.from_value(item) for item in cfg.saved_custom_themes]
         self._independent_initialized = cfg.custom_independent_initialized or not cfg.custom_shared
         self.chk_custom_shared.setChecked(cfg.custom_shared)
         self.custom_target.setEnabled(not cfg.custom_shared)
         self.custom_target.setCurrentIndex(0)
         self._editing_target = 'main'
         self._sync_editor_target_size()
+        active_pid = cfg.theme[len(CUSTOM_PRESET_PREFIX):] if cfg.theme.startswith(CUSTOM_PRESET_PREFIX) else ''
+        if active_preset := self._find_saved_preset(active_pid):
+            self._main_appearance = Appearance.from_value(active_preset.main_appearance)
+            self._settings_appearance = Appearance.from_value(active_preset.settings_appearance)
+            self.chk_custom_shared.setChecked(active_preset.custom_shared)
+            self.custom_target.setEnabled(not active_preset.custom_shared)
+        self._refresh_custom_presets_ui(active_pid)
+        self._populate_themes(cfg.theme, [])
+        self.chk_rotation.setChecked(cfg.rotation_enabled)
+        trig_idx = self.rotation_trigger_combo.findData(cfg.rotation_trigger)
+        self.rotation_trigger_combo.setCurrentIndex(max(0, trig_idx))
+        self.rotation_interval_spin.setValue(cfg.rotation_interval_minutes)
+        mode_idx = self.rotation_mode_combo.findData(cfg.rotation_mode)
+        self.rotation_mode_combo.setCurrentIndex(max(0, mode_idx))
+        self._populate_rotation_list(cfg.rotation_queue)
+        self._on_rotation_toggled()
         self.appearance_editor.set_appearance(self._main_appearance)
         self._custom_loading = False
         self._refresh_custom_previews()
@@ -683,7 +1061,11 @@ class SettingsDialog(QDialog):
         for key, (label, _) in THEMES.items():
             self.theme_combo.addItem(label, key)
         self.theme_combo.addItem("自定义", CUSTOM_THEME)
-        if selected not in THEMES and selected != CUSTOM_THEME:
+        preset_keys = set()
+        for preset in getattr(self, "_saved_presets", []):
+            self.theme_combo.addItem(f"自定义 · {preset.name}", preset.theme_key)
+            preset_keys.add(preset.theme_key)
+        if selected not in THEMES and selected != CUSTOM_THEME and selected not in preset_keys:
             errors.insert(0, "原主题不可用，已回退到白色主题")
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(selected)))
         self.theme_combo.blockSignals(False)
@@ -703,19 +1085,36 @@ class SettingsDialog(QDialog):
         self._populate_themes(key, [])
         self._on_theme_preview()
 
+    def _on_theme_activated(self, index: int) -> None:
+        theme = str(self.theme_combo.itemData(index) or "")
+        if theme == CUSTOM_THEME:
+            self.tabs.setCurrentIndex(3)
+        elif theme.startswith(CUSTOM_PRESET_PREFIX):
+            pid = theme[len(CUSTOM_PRESET_PREFIX):]
+            if hasattr(self, "custom_preset_combo"):
+                preset_idx = self.custom_preset_combo.findData(pid)
+                if preset_idx >= 0:
+                    self.custom_preset_combo.setCurrentIndex(preset_idx)
+            self.tabs.setCurrentIndex(3)
+
     def _on_theme_preview(self) -> None:
         theme = str(self.theme_combo.currentData() or "light")
         preset = builtin_appearance(theme)
-        appearance = (
-            preset if preset is not None else (
+        saved = self._find_saved_preset(theme[len(CUSTOM_PRESET_PREFIX):]) if theme.startswith(CUSTOM_PRESET_PREFIX) and hasattr(self, '_saved_presets') else None
+        is_custom = theme == CUSTOM_THEME or saved is not None
+        if saved is not None:
+            shared = saved.custom_shared
+            appearance = saved.main_appearance if shared else saved.settings_appearance
+        elif preset is not None:
+            appearance = preset
+        else:
+            appearance = (
                 self._main_appearance
                 if not hasattr(self, 'chk_custom_shared') or self.chk_custom_shared.isChecked()
                 else self._settings_appearance
             )
-        )
-        self._paint_appearance = appearance if (theme == CUSTOM_THEME or preset is not None) else None
+        self._paint_appearance = appearance if (is_custom or preset is not None) else None
         if hasattr(self, 'enable_custom_btn'):
-            is_custom = theme == CUSTOM_THEME
             self.enable_custom_btn.setEnabled(not is_custom)
             self.enable_custom_btn.setText('已启用自定义' if is_custom else '启用自定义')
         colors = palette(theme, appearance)
@@ -1042,22 +1441,41 @@ class SettingsDialog(QDialog):
         main = self._main_appearance
         settings = self._settings_appearance
         try:
-            directory = get_app_data_dir() / 'backgrounds'
-            if main.image_path and Path(main.image_path).is_file():
-                main = replace(main, image_path=import_background(main.image_path, directory))
-            if settings.image_path and Path(settings.image_path).is_file():
-                settings = replace(settings, image_path=import_background(settings.image_path, directory))
+            main, settings = self._import_preset_images(self._main_appearance, self._settings_appearance)
+            saved_presets = []
+            for p in self._saved_presets:
+                p_main, p_settings = self._import_preset_images(p.main_appearance, p.settings_appearance)
+                saved_presets.append(replace(p, main_appearance=p_main, settings_appearance=p_settings).sanitized())
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, '背景图片保存失败', str(error))
             return
 
+        auto_start = self.chk_auto_start.isChecked()
+        if auto_start != self._initial_config.auto_start:
+            if not set_auto_start(auto_start):
+                self._info_dialog(
+                    "开机自启设置未生效",
+                    "无法写入当前用户的 Windows 启动项，可能被系统策略或安全软件拦截。",
+                    warning=True,
+                )
+                auto_start = self._initial_config.auto_start
+
         self._add_delimiters()
         self._result_config = AppConfig(
+            language=str(self.language_combo.currentData() or "zh_CN"),
+            auto_start=auto_start,
             theme=str(self.theme_combo.currentData() or "light"),
             custom_shared=self.chk_custom_shared.isChecked(),
             custom_independent_initialized=self._independent_initialized,
             main_appearance=main,
             settings_appearance=settings,
+            saved_custom_themes=saved_presets,
+            rotation_enabled=self.chk_rotation.isChecked(),
+            rotation_queue=self._rotation_queue_state(),
+            rotation_trigger=str(self.rotation_trigger_combo.currentData() or "window_open"),
+            rotation_mode=str(self.rotation_mode_combo.currentData() or "sequential"),
+            rotation_interval_minutes=self.rotation_interval_spin.value(),
+            rotation_index=self._initial_config.rotation_index,
             opacity=self.opacity_slider.value() / 100.0,
             always_on_top=self.chk_always_on_top.isChecked(),
             remember_position=self.chk_remember_pos.isChecked(),

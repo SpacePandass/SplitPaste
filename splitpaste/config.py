@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from splitpaste.appearance import Appearance
+from splitpaste.appearance import Appearance, CUSTOM_PRESET_PREFIX, CustomThemePreset
 from splitpaste.splitter import DEFAULT_TEXT_LIMIT, SplitOptions
 from splitpaste.storage import get_app_data_dir, write_json
 from splitpaste.themes import CUSTOM_THEME, THEMES
@@ -16,12 +16,23 @@ from splitpaste.themes import CUSTOM_THEME, THEMES
 class AppConfig:
     """User-configurable settings for SplitPaste."""
 
+    # System
+    language: str = "zh_CN"  # "zh_CN" | "en_US"
+    auto_start: bool = False
+
     # Appearance
     theme: str = "light"
     custom_shared: bool = True
     custom_independent_initialized: bool = False
     main_appearance: Appearance = field(default_factory=Appearance)
     settings_appearance: Appearance = field(default_factory=Appearance)
+    saved_custom_themes: list[CustomThemePreset] = field(default_factory=list)
+    rotation_enabled: bool = False
+    rotation_queue: list[str] = field(default_factory=list)
+    rotation_trigger: str = "window_open"  # "window_open" | "interval"
+    rotation_mode: str = "sequential"  # "sequential" | "random"
+    rotation_interval_minutes: int = 30
+    rotation_index: int = 0
     opacity: float = 1.0  # 0.5 ~ 1.0
     always_on_top: bool = True
     remember_position: bool = True
@@ -85,8 +96,41 @@ class AppConfig:
 
     def sanitized(self) -> AppConfig:
         """Clamp numeric and enum fields to safe ranges."""
-        valid_theme = isinstance(self.theme, str) and (self.theme in THEMES or self.theme == CUSTOM_THEME)
+        presets: list[CustomThemePreset] = []
+        seen_ids: set[str] = set()
+        if isinstance(self.saved_custom_themes, list):
+            for item in self.saved_custom_themes:
+                preset = CustomThemePreset.from_value(item)
+                if preset.preset_id not in seen_ids:
+                    seen_ids.add(preset.preset_id)
+                    presets.append(preset)
+        preset_keys = {preset.theme_key for preset in presets}
+        valid_theme = isinstance(self.theme, str) and (
+            self.theme in THEMES or self.theme == CUSTOM_THEME or self.theme in preset_keys
+        )
         theme = self.theme if valid_theme else "light"
+        queue: list[str] = []
+        seen_queue: set[str] = set()
+        if isinstance(self.rotation_queue, list):
+            for key in self.rotation_queue:
+                if (
+                    isinstance(key, str)
+                    and key not in seen_queue
+                    and (key in THEMES or key == CUSTOM_THEME or key in preset_keys)
+                ):
+                    seen_queue.add(key)
+                    queue.append(key)
+        rotation_trigger = self.rotation_trigger if self.rotation_trigger in ("window_open", "interval") else "window_open"
+        rotation_mode = self.rotation_mode if self.rotation_mode in ("sequential", "random") else "sequential"
+        try:
+            rotation_interval_minutes = min(1440, max(1, int(self.rotation_interval_minutes)))
+        except (TypeError, ValueError):
+            rotation_interval_minutes = 30
+        try:
+            rotation_index = max(0, int(self.rotation_index))
+        except (TypeError, ValueError):
+            rotation_index = 0
+        language = self.language if self.language in ("zh_CN", "en_US") else "zh_CN"
         opacity = min(1.0, max(0.5, float(self.opacity)))
         close_action = self.close_action if self.close_action in ("minimize", "exit") else "minimize"
         ocr_engine = self.ocr_engine if self.ocr_engine in ("off", "rapidocr", "windows") else "off"
@@ -98,11 +142,20 @@ class AppConfig:
         width = max(276, int(self.window_width))
         height = max(300, int(self.window_height))
         return AppConfig(
+            language=language,
+            auto_start=self.auto_start is True,
             theme=theme,
             custom_shared=self.custom_shared is True,
             custom_independent_initialized=self.custom_independent_initialized is True or self.custom_shared is False,
             main_appearance=Appearance.from_value(self.main_appearance),
             settings_appearance=Appearance.from_value(self.settings_appearance),
+            saved_custom_themes=presets,
+            rotation_enabled=self.rotation_enabled is True,
+            rotation_queue=queue,
+            rotation_trigger=rotation_trigger,
+            rotation_mode=rotation_mode,
+            rotation_interval_minutes=rotation_interval_minutes,
+            rotation_index=rotation_index,
             opacity=opacity,
             always_on_top=bool(self.always_on_top),
             remember_position=bool(self.remember_position),
@@ -138,9 +191,37 @@ class AppConfig:
             hotkey_split_clip=str(self.hotkey_split_clip).strip() or "Ctrl+Alt+S",
         )
 
-    def appearance_for(self, window: str) -> Appearance:
+    def find_custom_preset(self, theme_or_id: str) -> CustomThemePreset | None:
+        if not isinstance(theme_or_id, str):
+            return None
+        pid = theme_or_id[len(CUSTOM_PRESET_PREFIX):] if theme_or_id.startswith(CUSTOM_PRESET_PREFIX) else theme_or_id
+        for preset in self.saved_custom_themes:
+            if preset.preset_id == pid:
+                return preset
+        return None
+
+    def is_custom_theme(self, theme: str | None = None) -> bool:
+        key = self.theme if theme is None else theme
+        return key == CUSTOM_THEME or self.find_custom_preset(key) is not None
+
+    def appearance_for(self, window: str, theme: str | None = None) -> Appearance:
+        key = self.theme if theme is None else theme
+        preset = self.find_custom_preset(key)
+        if preset is not None:
+            value = preset.main_appearance if preset.custom_shared or window == 'main' else preset.settings_appearance
+            return Appearance.from_value(value)
         value = self.main_appearance if self.custom_shared or window == 'main' else self.settings_appearance
         return Appearance.from_value(value)
+
+    def theme_label(self, theme_key: str) -> str:
+        if theme_key == CUSTOM_THEME:
+            return "自定义"
+        preset = self.find_custom_preset(theme_key)
+        if preset is not None:
+            return f"自定义 · {preset.name}"
+        if theme_key in THEMES:
+            return THEMES[theme_key][0]
+        return theme_key
 
 
 def load_config(path: Path | None = None, *, notices: list[str] | None = None) -> AppConfig:

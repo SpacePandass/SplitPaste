@@ -849,7 +849,8 @@ def test_unpin_allows_taskbar_activation(window, monkeypatch):
         window._on_toggle_pin(pinned)
         assert styles[win_input.GWL_STYLE] & win_input.WS_MINIMIZEBOX
         ex = styles[win_input.GWL_EXSTYLE]
-        assert ex & win_input.WS_EX_APPWINDOW
+        assert ex & win_input.WS_EX_TOOLWINDOW
+        assert not (ex & win_input.WS_EX_APPWINDOW)
         assert bool(ex & win_input.WS_EX_NOACTIVATE) == pinned
         assert bool(ex & win_input.WS_EX_TOPMOST) == pinned
 
