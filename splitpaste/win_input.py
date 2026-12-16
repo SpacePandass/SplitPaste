@@ -526,18 +526,24 @@ def auto_start_command() -> str:
     return f'"{sys.executable}" "{entry}"'
 
 
-def is_auto_start_enabled() -> bool:
-    """Return True if SplitPaste is registered to launch at Windows sign-in."""
+def auto_start_registration() -> str | None:
+    """Read just the SplitPaste Run entry; None means it could not be checked."""
     if not IS_WINDOWS:
-        return False
+        return None
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_READ) as key:
             value, _ = winreg.QueryValueEx(key, _RUN_REG_NAME)
-            return bool(isinstance(value, str) and value.strip())
+            return value.strip() if isinstance(value, str) else ""
+    except FileNotFoundError:
+        return ""
     except OSError:
-        return False
+        return None
+
+
+def is_auto_start_enabled() -> bool:
+    return bool(auto_start_registration())
 
 
 def set_auto_start(enabled: bool) -> bool:

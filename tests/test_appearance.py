@@ -532,3 +532,27 @@ def test_restore_default_refreshes_light_theme_glyphs(qt, tmp_path, monkeypatch)
     finally:
         dark.deleteLater()
         light.deleteLater()
+
+
+
+def test_auto_start_checkbox_uses_current_registration_without_writing(qt, tmp_path, monkeypatch):
+    from splitpaste import settings_dialog
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    updates = []
+    monkeypatch.setattr(settings_dialog, "set_auto_start", lambda active: updates.append(active) or True)
+    cfg = AppConfig(auto_start=True, enable_hotkeys=False)
+    dialog = settings_dialog.SettingsDialog(cfg)
+    try:
+        dialog.sync_auto_start("")
+        assert not dialog.chk_auto_start.isChecked()
+        dialog._on_save()
+        assert not dialog.result_config().auto_start and not updates
+        dialog.sync_auto_start('"C:/Old/SplitPaste.exe"')
+        assert dialog.chk_auto_start.isChecked()
+        assert "SplitPaste.exe" not in dialog.chk_auto_start.toolTip()
+        dialog.chk_auto_start.setChecked(False)
+        dialog._on_save()
+        assert updates == [False]
+    finally:
+        dialog.deleteLater()

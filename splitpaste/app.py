@@ -9,6 +9,7 @@ import threading
 import zlib
 from datetime import datetime
 from ctypes import wintypes
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -39,6 +40,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QPlainTextEdit,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -98,6 +102,7 @@ class ItemCardButton(QPushButton):
     """Clickable item card that supports left-click paste and right-click toggle."""
 
     right_clicked = Signal(str, int)
+    edit_requested = Signal(str, int)
 
     def __init__(
         self,
@@ -109,11 +114,14 @@ class ItemCardButton(QPushButton):
         parent: QWidget | None = None,
         media: Media | None = None,
         thumbnail: QPixmap | None = None,
+        *,
+        editable: bool = False,
     ) -> None:
         super().__init__(parent)
         self.entry_id = entry_id
         self.index = index
         self.full_text = text
+        self._editable = editable
         self._icons = icons
         self.setIconSize(QSize(15, 15))
         self.setObjectName("ItemCard")
@@ -121,6 +129,8 @@ class ItemCardButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         hint = "左键粘贴 · 右键标记处理 · ✓ 不保证目标已录入"
+        if editable:
+            hint += " \u00b7 Alt+\u5355\u51fb\u7f16\u8f91\uff08\u4e0d\u4f1a\u7c98\u8d34\uff09"
         self.setToolTip(hint + "\n" + text[:500] + ("…" if len(text) > 500 else ""))
         if thumbnail is not None:
             self._icons = dict.fromkeys(icons, QIcon(thumbnail))
@@ -151,6 +161,11 @@ class ItemCardButton(QPushButton):
         self.setText(preview.replace("&", "&&"))
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if (self._editable and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() & Qt.KeyboardModifier.AltModifier):
+            event.accept()
+            self.edit_requested.emit(self.entry_id, self.index)
+            return
         if event.button() == Qt.MouseButton.RightButton:
             self.right_clicked.emit(self.entry_id, self.index)
             event.accept()
@@ -176,6 +191,7 @@ class SplitPasteWindow(QWidget):
         # Ordered flat index of all currently split items across history: (entry_id, item_index) -> text
         self._flat_targets: list[TargetKey] = []
         self._target_texts: dict[TargetKey, str] = {}
+        self._card_edits: dict[str, dict[int, str]] = {}
         self._card_buttons: dict[TargetKey, ItemCardButton] = {}
         self._entry_counts: dict[str, int] = {}
         self._group_frames: dict[str, tuple[tuple, QFrame]] = {}
@@ -527,6 +543,12 @@ class SplitPasteWindow(QWidget):
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status_label.setToolTip(self.status_label.text())
         footer_row.addWidget(self.status_label, stretch=1)
+        search_btn = QPushButton("查找", self.root_container)
+        search_btn.setObjectName("SecondaryActionBtn")
+        search_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        search_btn.setToolTip("搜索历史，只定位不切换粘贴批次")
+        search_btn.clicked.connect(self._search_history)
+        footer_row.addWidget(search_btn)
 
         grip = QSizeGrip(self.root_container)
         grip.setFixedSize(14, 14)
@@ -756,6 +778,12 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先核对待确认项，再更改设置")
             return
         dialog = SettingsDialog(self._config, parent=None)
+        for name in ("hotkey_next_edit", "hotkey_split_edit"):
+            editor = getattr(dialog, name, None)
+            if editor is not None:
+                editor.recording_changed.connect(self._toggle_shortcut_recording)
+        if self._persist_config:
+            dialog.sync_auto_start(win_input.auto_start_registration())
         dialog.main_preview.set_target_size(self.size())
         dialog.setWindowIcon(self.windowIcon())
         if edit_custom:
@@ -800,6 +828,7 @@ class SplitPasteWindow(QWidget):
                     except OSError:
                         self._storage_errors.add("Win+V 导入开关")
                 if previous != self.current_split_options():
+                    self._card_edits.clear()
                     self._history.reset_pasted()
                     self._batch_start = 0
                     self._next_target = None
@@ -865,6 +894,12 @@ class SplitPasteWindow(QWidget):
         failed = self._register_hotkeys_for(self._config)
         self._hotkey_error = "热键不可用：" + "、".join(failed) if failed else ""
         self._refresh_warnings()
+
+    def _toggle_shortcut_recording(self, active: bool) -> None:
+        if active:
+            self._unregister_hotkeys()
+        elif not self._is_exiting:
+            self._apply_hotkeys()
 
     def _unregister_hotkeys(self) -> None:
         if IS_WINDOWS and self._hotkeys_registered:
@@ -1120,6 +1155,7 @@ class SplitPasteWindow(QWidget):
         entry = self._history.add(text, excel=is_excel, media=media)
         if entry is None:
             return None
+        self._card_edits.pop(entry.entry_id, None)
 
         ocr_started = False
         if (
@@ -1342,6 +1378,8 @@ class SplitPasteWindow(QWidget):
         scroll = self.scroll_area.verticalScrollBar()
         scroll_value = scroll.value()
 
+        self._card_edits = {eid: edits for eid, edits in self._card_edits.items()
+                            if self._history.get(eid) is not None}
         opts = self.current_split_options()
         entry_items_list: list[tuple[HistoryEntry, list[str]]] = []
         for entry in self._history.entries:
@@ -1349,6 +1387,9 @@ class SplitPasteWindow(QWidget):
             if items is None:
                 self._raw_ids.add(entry.entry_id)
                 items = [entry.media.label, entry.ocr_text] if (entry.media and entry.ocr_text) else [entry.raw_text]
+            edits = self._card_edits.get(entry.entry_id, {})
+            if edits:
+                items = [edits.get(index, text) for index, text in enumerate(items)]
             if not items and not entry.excel:
                 if cached := self._group_frames.pop(entry.entry_id, None):
                     self.items_layout.removeWidget(cached[1])
@@ -1369,7 +1410,8 @@ class SplitPasteWindow(QWidget):
             entry_id = entry.entry_id
             signature = (id(entry), opts, self._config.theme, self._config.excel_preview,
                          entry_id == self._active_entry_id, entry.created_at, entry.collapsed,
-                         entry.ocr_status, entry.ocr_text, entry.ocr_error)
+                         entry.ocr_status, entry.ocr_text, entry.ocr_error,
+                         tuple(self._card_edits.get(entry_id, {}).items()))
             cached = self._group_frames.get(entry_id)
             if cached is not None:
                 previous, frame = cached
@@ -1509,7 +1551,9 @@ class SplitPasteWindow(QWidget):
                                 card_media.image.scaled(96, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                         thumbnail = self._thumbnails[entry_id]
                     card = ItemCardButton(entry_id, idx, item_text, state, self._card_icons,
-                                          group_frame, card_media, thumbnail)
+                                          group_frame, card_media, thumbnail,
+                                          editable=not entry.media and not entry.excel and entry_id not in self._raw_ids)
+                    card.edit_requested.connect(self._edit_card)
                     card.clicked.connect(
                         lambda _c, eid=entry.entry_id, i=idx: self.paste_target(eid, i)
                     )
@@ -1522,6 +1566,126 @@ class SplitPasteWindow(QWidget):
         scroll.setValue(scroll_value)
         self._refresh_card_states()
 
+    @contextmanager
+    def _panel_modal(self, dialog: QDialog):
+        self._settings_dialog = dialog
+        self._finish_tray_reveal()
+        self._edge.pause(True)
+        self._apply_window_style()
+        try:
+            yield
+        finally:
+            self._settings_dialog = None
+            dialog.deleteLater()
+            self._apply_window_style()
+            self._edge.pause(False)
+
+    def _make_panel_modal(self, title: str, width: int, height: int) -> QDialog:
+        dialog = QDialog()
+        dialog.setObjectName("SettingsDialog")
+        dialog.setStyleSheet(get_stylesheet(self._config.theme, self._config.appearance_for("settings")))
+        dialog.setWindowIcon(self.windowIcon())
+        dialog.setWindowTitle(title)
+        dialog.resize(width, height)
+        return dialog
+
+    def _edit_card(self, entry_id: str, index: int) -> None:
+        entry = self._history.get(entry_id)
+        key = entry_id, index
+        if (self._is_exiting or self._settings_dialog is not None or entry is None
+                or entry.excel or entry.media is not None or entry_id in self._raw_ids
+                or key not in self._target_texts):
+            return
+        self._queue.cancel()
+        if self._queue.attention is not None:
+            self._set_status("请先核对已发送的条目，再编辑")
+            return
+        before = self._target_texts[key]
+        dialog = self._make_panel_modal("编辑卡片（不会粘贴）", 420, 250)
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("仅修改这次会话的卡片，原文不变，不写入历史文件。")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        viewer = QPlainTextEdit(before, dialog)
+        layout.addWidget(viewer)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        viewer.setFocus()
+        with self._panel_modal(dialog):
+            if dialog.exec() != QDialog.DialogCode.Accepted or self._history.get(entry_id) is not entry:
+                return
+            changed = viewer.toPlainText()
+            if changed == before:
+                return
+            if len(changed) > max(len(before), self._config.text_limit):
+                self._set_status("编辑超长，未保存")
+                return
+            self._card_edits.setdefault(entry_id, {})[index] = changed
+            entry.pasted_indices.discard(index)
+            if entry_id == self._active_entry_id:
+                self._batch_start = min(self._batch_start, index)
+            self._rebuild_history_view()
+            self._set_status("卡片已编辑，未发送")
+
+    def _search_history(self) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            return
+        if self._queue.jobs or self._queue.attention is not None:
+            self._set_status("请先处理粘贴队列，再查找历史")
+            return
+        dialog = self._make_panel_modal("查找历史", 450, 340)
+        layout = QVBoxLayout(dialog)
+        field = QLineEdit(dialog)
+        field.setMaxLength(128)
+        field.setPlaceholderText("输入文字搜索历史组")
+        layout.addWidget(field)
+        results = QListWidget(dialog)
+        layout.addWidget(results)
+        hint = QLabel("搜索每组文字前 32768 字符。只定位，不切换粘贴批次。")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        go = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        go.setText("定位")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        results.itemActivated.connect(lambda _: dialog.accept())
+        layout.addWidget(buttons)
+
+        def refresh(query):
+            query = query.casefold().strip()
+            results.clear()
+            for entry in self._history.entries:
+                sources = (entry.raw_text, entry.ocr_text, *self._card_edits.get(entry.entry_id, {}).values())
+                match = next((s[:32768] for s in sources if query in s[:32768].casefold()), None)
+                if match is None:
+                    continue
+                offset = max(0, match.casefold().find(query) - 20)
+                preview = " ".join(match[offset:offset+95].split())
+                item = QListWidgetItem(f"{entry.created_at}  {preview}")
+                item.setData(Qt.ItemDataRole.UserRole, entry.entry_id)
+                results.addItem(item)
+            if results.count():
+                results.setCurrentRow(0)
+            go.setEnabled(results.count() > 0)
+
+        field.textChanged.connect(refresh)
+        refresh("")
+        field.setFocus()
+        with self._panel_modal(dialog):
+            if dialog.exec() == QDialog.DialogCode.Accepted and (item := results.currentItem()):
+                entry_id = item.data(Qt.ItemDataRole.UserRole)
+                entry = self._history.get(entry_id)
+                if entry is None:
+                    return
+                if entry.collapsed:
+                    entry.collapsed = False
+                    self._rebuild_history_view()
+                if cached := self._group_frames.get(entry_id):
+                    self.scroll_area.ensureWidgetVisible(cached[1])
+
     def _edit_ocr_text(self, entry_id: str) -> None:
         entry = self._history.get(entry_id)
         if not entry or not entry.ocr_text or self._is_exiting or self._settings_dialog is not None:
@@ -1530,12 +1694,7 @@ class SplitPasteWindow(QWidget):
         if self._queue.attention is not None:
             self._set_status("请先核对已发送的条目，再校改识别文字")
             return
-        dialog = QDialog()
-        dialog.setObjectName("SettingsDialog")
-        dialog.setStyleSheet(get_stylesheet(self._config.theme, self._config.appearance_for("settings")))
-        dialog.setWindowIcon(self.windowIcon())
-        dialog.setWindowTitle("校改识别文字")
-        dialog.resize(540, 340)
+        dialog = self._make_panel_modal("校改识别文字", 540, 340)
         layout = QVBoxLayout(dialog)
         viewer = QPlainTextEdit(entry.ocr_text, dialog)
         viewer.setPlaceholderText("可校对错字、分隔符和换行")
@@ -1546,11 +1705,7 @@ class SplitPasteWindow(QWidget):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        self._settings_dialog = dialog
-        self._finish_tray_reveal()
-        self._edge.pause(True)
-        self._apply_window_style()
-        try:
+        with self._panel_modal(dialog):
             if dialog.exec() != QDialog.DialogCode.Accepted or self._history.get(entry_id) is not entry:
                 return
             text = viewer.toPlainText().strip()
@@ -1562,11 +1717,6 @@ class SplitPasteWindow(QWidget):
                     self._batch_start = 0
                 self._rebuild_history_view()
                 self._set_status("已按校改后的文字重新拆分" if text else "已清除识别文字，图片仍保留")
-        finally:
-            self._settings_dialog = None
-            dialog.deleteLater()
-            self._apply_window_style()
-            self._edge.pause(False)
 
     def _view_raw(self, raw: str) -> None:
         self._queue.cancel()
@@ -1860,6 +2010,7 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先核对本组的待确认项，再删除")
             return
         if self._history.remove(entry_id):
+            self._card_edits.pop(entry_id, None)
             if self._active_entry_id == entry_id:
                 self._active_entry_id = None
                 self._batch_start = 0
@@ -1904,6 +2055,7 @@ class SplitPasteWindow(QWidget):
         self._queue.cancel()
         self._queue.dismiss_attention()
         self._history.clear()
+        self._card_edits.clear()
         self._active_entry_id = None
         self._batch_start = 0
         self._next_target = None

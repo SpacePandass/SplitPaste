@@ -40,3 +40,11 @@ def test_excel_empty_cells_and_spaces():
     assert split_text("A B\t\tC\t", opts) == ["A B", "", "C", ""]
     assert split_text("A\t\tC", SplitOptions(space=True, ignore_empty=False)) == ["A", "", "C"]
     assert split_text("A\tB C", SplitOptions(tab=False, space=True)) == ["A\tB", "C"]
+
+
+
+def test_key_value_mode_respects_colon_preserves_unlabelled_values_and_uses_limits():
+    text = "姓名：张三\nTime: 10:30\nplain, preserved\n:literal"
+    opt = SplitOptions(comma=False, semicolon=False, key_value=True)
+    assert split_text(text, opt) == ["张三", "10:30", "plain, preserved", ":literal"]
+    assert split_text(text, SplitOptions(comma=False, semicolon=False, key_value=True, text_limit=2)) == [text]

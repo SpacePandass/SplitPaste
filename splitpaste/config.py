@@ -50,6 +50,7 @@ class AppConfig:
     split_space: bool = False
     split_tab: bool = False
     split_newline: bool = True
+    split_key_value: bool = False
     custom_delimiters: str | dict[str, bool] = ""
     text_limit: int = DEFAULT_TEXT_LIMIT
     custom_enabled: bool = True
@@ -89,6 +90,7 @@ class AppConfig:
             space=self.split_space,
             tab=self.split_tab,
             newline=self.split_newline,
+            key_value=self.split_key_value,
             custom_delimiters=tuple(k for k, enabled in self.delimiter_states().items() if enabled),
             text_limit=self.text_limit,
             strip_items=self.strip_items,
@@ -199,6 +201,7 @@ class AppConfig:
             split_space=bool(self.split_space),
             split_tab=bool(self.split_tab),
             split_newline=bool(self.split_newline),
+            split_key_value=self.split_key_value is True,
             custom_delimiters=self.custom_delimiters if isinstance(self.custom_delimiters, str) else self.delimiter_states(),
             text_limit=number("text_limit", int, 1, 1_000_000),
             custom_enabled=bool(self.custom_enabled),

@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import uuid
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,7 +66,63 @@ from splitpaste.ocr_pack import (
 from splitpaste.storage import get_app_data_dir
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.themes import CUSTOM_THEME, THEMES, builtin_appearance, import_theme, reload_themes
-from splitpaste.win_input import parse_hotkey, set_auto_start
+from splitpaste.win_input import auto_start_command, parse_hotkey, set_auto_start
+
+
+class ShortcutEdit(QLineEdit):
+    recording_changed = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self._recording = False
+
+    def begin_recording(self):
+        if self._recording or not self.isEnabled():
+            return
+        self.setFocus()
+        self._recording = True
+        self.setAccessibleDescription("按下组合键，Esc 取消录制")
+        self.selectAll()
+        self.recording_changed.emit(True)
+
+    def _finish_recording(self):
+        if self._recording:
+            self._recording = False
+            self.setAccessibleDescription("")
+            self.deselect()
+            self.recording_changed.emit(False)
+
+    def focusOutEvent(self, event):
+        self._finish_recording()
+        super().focusOutEvent(event)
+
+    def event(self, event):
+        if getattr(self, "_recording", False) and event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if not self._recording:
+            return super().keyPressEvent(event)
+        event.accept()
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self._finish_recording()
+            return
+        if Qt.Key.Key_A <= key <= Qt.Key.Key_Z or Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
+            final = chr(key)
+        elif Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12:
+            final = f"F{key - Qt.Key.Key_F1 + 1}"
+        else:
+            return
+        held = event.modifiers()
+        modifiers = [(Qt.KeyboardModifier.ControlModifier, "Ctrl"), (Qt.KeyboardModifier.AltModifier, "Alt"),
+                     (Qt.KeyboardModifier.ShiftModifier, "Shift"), (Qt.KeyboardModifier.MetaModifier, "Win")]
+        candidate = "+".join([name for flag, name in modifiers if held & flag] + [final])
+        if parse_hotkey(candidate) is not None:
+            self.setText(candidate)
+            self._finish_recording()
 
 
 class CheckIndicatorDelegate(QStyledItemDelegate):
@@ -130,6 +186,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._initial_config = replace(config)
         self._result_config = replace(config)
+        self._auto_start_initial = config.auto_start
         self._main_appearance = Appearance.from_value(config.main_appearance)
         self._settings_appearance = Appearance.from_value(config.settings_appearance)
         self._saved_presets: list[CustomThemePreset] = [
@@ -252,6 +309,17 @@ class SettingsDialog(QDialog):
         form_split.setSpacing(10)
         form_split.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
+        self.split_preset_combo = ThemeComboBox()
+        for name, key in (
+            ("选择预设…", ""),
+            ("表格行（Tab）", "tab"),
+            ("键值对（每行取冒号后文字）", "key_value"),
+            ("逗号列表", "comma"),
+        ):
+            self.split_preset_combo.addItem(name, key)
+        self.split_preset_combo.activated.connect(self._apply_split_preset)
+        form_split.addRow("快速预设：", self.split_preset_combo)
+
         delim_box = QHBoxLayout()
         self.chk_comma = ThemeCheckBox("逗号 (, ，)")
         self.chk_semicolon = ThemeCheckBox("分号 (; ；)")
@@ -261,6 +329,10 @@ class SettingsDialog(QDialog):
         for chk in (self.chk_comma, self.chk_semicolon, self.chk_space, self.chk_tab, self.chk_newline):
             delim_box.addWidget(chk)
         form_split.addRow("默认分隔符：", delim_box)
+
+        self.chk_key_value = ThemeCheckBox("仅保留第一个冒号后的值（保留无键名的文字）")
+        self.chk_key_value.setToolTip("例：时间：10:30 → 10:30")
+        form_split.addRow("", self.chk_key_value)
 
         self.custom_delim_edit = QLineEdit()
         self.custom_delim_edit.setPlaceholderText("输入一个分隔符，例如 || 或 -->")
@@ -402,13 +474,13 @@ class SettingsDialog(QDialog):
         self.chk_enable_hotkeys.toggled.connect(self._on_toggle_hotkeys_enabled)
         form_paste.addRow("", self.chk_enable_hotkeys)
 
-        self.hotkey_next_edit = QLineEdit()
+        self.hotkey_next_edit = ShortcutEdit()
         self.hotkey_next_edit.setPlaceholderText("如 Ctrl+Alt+V")
-        form_paste.addRow("顺序粘贴热键：", self.hotkey_next_edit)
+        form_paste.addRow("顺序粘贴热键：", self._shortcut_row(self.hotkey_next_edit))
 
-        self.hotkey_split_edit = QLineEdit()
+        self.hotkey_split_edit = ShortcutEdit()
         self.hotkey_split_edit.setPlaceholderText("如 Ctrl+Alt+S")
-        form_paste.addRow("读取并显示热键：", self.hotkey_split_edit)
+        form_paste.addRow("读取并显示热键：", self._shortcut_row(self.hotkey_split_edit))
 
         hotkey_hint = QLabel("支持 Ctrl / Alt / Shift / Win 组合 A-Z、0-9、F1-F12。")
         hotkey_hint.setObjectName("HintText")
@@ -897,6 +969,20 @@ class SettingsDialog(QDialog):
             if self._custom_body.direction() != direction:
                 self._custom_body.setDirection(direction)
 
+    def _apply_split_preset(self, index: int) -> None:
+        key = self.split_preset_combo.itemData(index)
+        if not key:
+            return
+        self.chk_comma.setChecked(key == "comma")
+        self.chk_semicolon.setChecked(False)
+        self.chk_space.setChecked(False)
+        self.chk_tab.setChecked(key == "tab")
+        self.chk_newline.setChecked(key != "comma")
+        self.chk_key_value.setChecked(key == "key_value")
+        for i in range(self.delimiter_list.count()):
+            self.delimiter_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+        self.split_preset_combo.setCurrentIndex(0)
+
     def _load_values(self, cfg: AppConfig) -> None:
         lang_idx = self.language_combo.findData(cfg.language)
         self.language_combo.setCurrentIndex(max(0, lang_idx))
@@ -919,6 +1005,8 @@ class SettingsDialog(QDialog):
         self.chk_tab.setChecked(cfg.split_tab)
         self.chk_import.setChecked(cfg.import_system_history)
         self.chk_newline.setChecked(cfg.split_newline)
+        self.chk_key_value.setChecked(cfg.split_key_value)
+        self.split_preset_combo.setCurrentIndex(0)
         self.custom_delim_edit.clear()
         self.chk_literal.setChecked(True)
         self.delimiter_list.clear()
@@ -1127,9 +1215,33 @@ class SettingsDialog(QDialog):
         self.setStyleSheet(get_stylesheet(theme, appearance))
         self.update()
 
+    def _shortcut_row(self, editor: ShortcutEdit) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(editor, 1)
+        button = QPushButton("录制")
+        button.setObjectName("SecondaryActionBtn")
+        button.setAutoDefault(False)
+        button.setToolTip("按下组合键完成，Esc 取消")
+        button.clicked.connect(editor.begin_recording)
+        editor.recording_changed.connect(lambda active: button.setText("请按键…" if active else "录制"))
+        self.chk_enable_hotkeys.toggled.connect(button.setEnabled)
+        row.addWidget(button)
+        return row
+
     def _on_toggle_hotkeys_enabled(self, enabled: bool) -> None:
         self.hotkey_next_edit.setEnabled(enabled)
         self.hotkey_split_edit.setEnabled(enabled)
+
+    def sync_auto_start(self, registration: str | None) -> None:
+        if registration is None:
+            self.chk_auto_start.setToolTip("无法查询 Windows 启动项，当前显示保存设置")
+            return
+        self._auto_start_initial = bool(registration)
+        self.chk_auto_start.setChecked(self._auto_start_initial)
+        if registration and registration.casefold() != auto_start_command().casefold():
+            self.chk_auto_start.setToolTip("已登记另一版本；若要替换，先取消保存，再重新勾选保存")
+        else:
+            self.chk_auto_start.setToolTip("根据 Windows 当前登记状态显示")
 
     def _open_log_folder(self) -> None:
         folder = get_log_dir()
@@ -1456,14 +1568,14 @@ class SettingsDialog(QDialog):
             return
 
         auto_start = self.chk_auto_start.isChecked()
-        if auto_start != self._initial_config.auto_start:
+        if auto_start != self._auto_start_initial:
             if not set_auto_start(auto_start):
                 self._info_dialog(
                     "开机自启设置未生效",
                     "无法写入当前用户的 Windows 启动项，可能被系统策略或安全软件拦截。",
                     warning=True,
                 )
-                auto_start = self._initial_config.auto_start
+                auto_start = self._auto_start_initial
 
         self._add_delimiters()
         self._result_config = AppConfig(
@@ -1496,6 +1608,7 @@ class SettingsDialog(QDialog):
             split_tab=self.chk_tab.isChecked(),
             import_system_history=self.chk_import.isChecked(),
             split_newline=self.chk_newline.isChecked(),
+            split_key_value=self.chk_key_value.isChecked(),
             custom_delimiters=self._delimiter_states(),
             text_limit=self.text_limit_spin.value(),
             strip_items=self.chk_strip.isChecked(),

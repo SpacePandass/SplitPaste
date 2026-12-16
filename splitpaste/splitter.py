@@ -24,6 +24,7 @@ class SplitOptions:
     tab: bool | None = None  # Legacy callers grouped tabs with spaces.
     custom_literal: bool = False
     text_limit: int = DEFAULT_TEXT_LIMIT
+    key_value: bool = False
 
 
 def build_delimiter_pattern(options: SplitOptions) -> str | None:
@@ -76,6 +77,10 @@ def try_split_text(text: str, opts: SplitOptions) -> list[str] | None:
 
     result: list[str] = []
     for item in raw_items:
+        if opts.key_value:
+            delimiter = re.search(r"[:：]", item)
+            if delimiter and item[:delimiter.start()].strip():
+                item = item[delimiter.end():]
         value = item.strip() if opts.strip_items else item
         if opts.ignore_empty and not value:
             continue

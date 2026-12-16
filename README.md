@@ -13,6 +13,8 @@
 - 识别 Excel 选区，预览后批量写入工作表；安全限制请看使用指南。
 - 支持本地图片 OCR、系统托盘唤出、左右贴边和自定义主题。
 
+![SplitPaste 界面示例，使用虚构数据](docs/splitpaste-overview.png)
+
 [使用指南](docs/usage.md) · [隐私与安全](docs/privacy-and-security.md) · [自定义主题](docs/custom-themes.md) · [开发说明](docs/development.md)
 
 [GPL-3.0 许可证](LICENSE)

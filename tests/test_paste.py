@@ -1294,3 +1294,90 @@ def test_clearing_history_discards_delayed_clipboard_snapshot(window, monkeypatc
     QTest.qWait(60)
     assert not window._history.entries and window._clipboard_retry is None
     gate.assert_called_once()
+
+
+
+def test_alt_click_edits_card_without_injecting_or_altering_origins(window, monkeypatch):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+
+    entry = window.add_clipboard_text("first,second")
+    key = entry.entry_id, 1
+    entry.pasted_indices.add(1)
+    card = window._card_buttons[key]
+
+    def edit():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        dialog.findChild(app.QPlainTextEdit).setPlainText("edited")
+        dialog.accept()
+
+    QTimer.singleShot(0, edit)
+    QTest.mouseClick(card, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier)
+    assert window._target_texts[key] == "edited"
+    assert entry.raw_text == "first,second" and 1 not in entry.pasted_indices
+    win_input.send_paste.assert_not_called()
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+    window.add_clipboard_text("first,second")
+    assert window._target_texts[key] == "second"
+
+
+def test_history_search_does_not_change_paste_batch(window):
+    from PySide6.QtCore import Qt, QTimer
+
+    older = window.add_clipboard_text("older,Rare-NAME")
+    active = window.add_clipboard_text("new,active")
+    before = window._next_target
+    selected = []
+
+    def lookup():
+        dialog = window._settings_dialog
+        dialog.findChild(app.QLineEdit).setText("rare-name")
+        results = dialog.findChild(app.QListWidget)
+        selected.extend(results.item(i).data(Qt.ItemDataRole.UserRole) for i in range(results.count()))
+        dialog.accept()
+
+    QTimer.singleShot(0, lookup)
+    window._search_history()
+    assert selected == [older.entry_id]
+    assert window._active_entry_id == active.entry_id and window._next_target == before
+    win_input.send_paste.assert_not_called()
+
+
+def test_recording_suspends_and_resumes_original_global_shortcuts(window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    unregister = Mock()
+    resume = Mock()
+    monkeypatch.setattr(window, "_unregister_hotkeys", unregister)
+    monkeypatch.setattr(window, "_apply_hotkeys", resume)
+
+    def record(dialog):
+        editor = dialog.hotkey_next_edit
+        editor.setEnabled(True)
+        editor.begin_recording()
+        unregister.assert_called_once()
+        QTest.keyClick(editor, Qt.Key.Key_F6, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        assert editor.text() == "Ctrl+Shift+F6"
+        resume.assert_called_once()
+        return app.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(app.SettingsDialog, "exec", record)
+    window.open_settings()
+    assert not window._config.enable_hotkeys
+
+
+def test_key_value_preset_uses_newlines_and_leaves_excel_grid_intact(window):
+    dialog = app.SettingsDialog(AppConfig(auto_listen=False, enable_hotkeys=False, custom_delimiters={":": True}))
+    try:
+        dialog.split_preset_combo.activated.emit(dialog.split_preset_combo.findData("key_value"))
+        assert dialog.chk_key_value.isChecked() and dialog.chk_newline.isChecked()
+        assert not dialog.chk_comma.isChecked()
+        dialog._on_save()
+        options = dialog.result_config().to_split_options()
+        assert options.key_value and not options.custom_delimiters
+        excel_entry = window.add_clipboard_text("Key: value\t0001", is_excel=True)
+        assert excel_entry.grid_rows(options) == [["Key: value", "0001"]]
+    finally:
+        dialog.deleteLater()
