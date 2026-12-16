@@ -1,0 +1,71 @@
+"""Lightweight bilingual UI labels for SplitPaste (zh_CN / en_US)."""
+
+from __future__ import annotations
+
+LANGUAGES: tuple[tuple[str, str], ...] = (
+    ("zh_CN", "简体中文"),
+    ("en_US", "English"),
+)
+
+_EN: dict[str, str] = {
+    # Main window
+    "split_lbl": "Split",
+    "post_lbl": "Next",
+    "comma": "Comma",
+    "semicolon": "Semi",
+    "space": "Space",
+    "tab": "Tab",
+    "newline": "Line",
+    "post_down": "Down",
+    "post_right": "Right",
+    "post_none": "None",
+    "read_btn": "Read",
+    "next_btn": "Paste Next",
+    "reset_btn": "Reset",
+    "clear_btn": "Clear",
+    "status_ready": "Click item to paste · Right-click to toggle done",
+    "empty_hint": "No clipboard history yet\n\nCopy text, images, files or click「Read」\nClick a split card to paste",
+    # Settings dialog tabs & buttons
+    "settings_title": "SplitPaste Settings",
+    "tab_appearance": "Appearance",
+    "tab_split": "Split & History",
+    "tab_paste": "Paste & Hotkeys",
+    "tab_custom": "Custom Look",
+    "tab_system": "System",
+    "btn_reset_defaults": "Reset Defaults",
+    "btn_cancel": "Cancel",
+    "btn_save": "Save & Apply",
+}
+
+_ZH: dict[str, str] = {
+    "split_lbl": "拆分",
+    "post_lbl": "跳格",
+    "comma": "逗号",
+    "semicolon": "分号",
+    "space": "空格",
+    "tab": "Tab",
+    "newline": "换行",
+    "post_down": "下行",
+    "post_right": "右移",
+    "post_none": "无",
+    "read_btn": "读取",
+    "next_btn": "粘贴下一项",
+    "reset_btn": "重置",
+    "clear_btn": "清空",
+    "status_ready": "点击条目粘贴 · 右键切换完成状态",
+    "empty_hint": "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
+    "settings_title": "SplitPaste 设置",
+    "tab_appearance": "外观与窗口",
+    "tab_split": "拆分与历史",
+    "tab_paste": "粘贴与快捷键",
+    "tab_custom": "自定义外观",
+    "tab_system": "系统设置",
+    "btn_reset_defaults": "恢复默认",
+    "btn_cancel": "取消",
+    "btn_save": "保存并应用",
+}
+
+
+def tr(key: str, language: str = "zh_CN") -> str:
+    table = _EN if language == "en_US" else _ZH
+    return table.get(key, _ZH.get(key, key))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import random
 import sys
 import threading
 import zlib
@@ -54,7 +55,7 @@ from splitpaste.background import BackgroundWidget
 from splitpaste.edge_dock import EdgeDock, clamp_position, drag_target, left_button_held
 from splitpaste.storage import get_app_data_dir, legacy_history_marker, migrate_legacy_data, read_legacy_history, write_json
 from splitpaste.ocr_pack import trust_available
-from splitpaste.themes import CUSTOM_THEME, builtin_appearance, reload_themes
+from splitpaste.themes import CUSTOM_THEME, THEMES, builtin_appearance, reload_themes
 from splitpaste import __version__, excel, ocr, win_input
 from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
@@ -63,6 +64,7 @@ from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
 from splitpaste.icons import app_icon, glyph
+from splitpaste.i18n import tr
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
@@ -207,6 +209,9 @@ class SplitPasteWindow(QWidget):
         self._ocr_running: str | None = None
         self._ocr_pool = QThreadPool(self)
         self._ocr_pool.setMaxThreadCount(1)
+        self._initial_show_done = False
+        self._rotation_timer = QTimer(self)
+        self._rotation_timer.timeout.connect(self._advance_theme_rotation)
 
         self._edge = EdgeDock(self)
         self._edge.handle.detach.connect(lambda: self._leave_edge(reveal=True))
@@ -225,7 +230,7 @@ class SplitPasteWindow(QWidget):
         self.setWindowIcon(app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Window
+            | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, self._config.always_on_top)
@@ -250,10 +255,10 @@ class SplitPasteWindow(QWidget):
         self.header_bar.setObjectName("HeaderBar")
         self.header_bar.setFixedHeight(44)
         header_layout = QHBoxLayout(self.header_bar)
-        header_layout.setContentsMargins(12, 0, 8, 0)
-        header_layout.setSpacing(3)
+        header_layout.setContentsMargins(10, 0, 6, 0)
+        header_layout.setSpacing(2)
         logo = QLabel(self.header_bar)
-        logo.setPixmap(self.windowIcon().pixmap(QSize(22, 22), self.devicePixelRatioF()))
+        logo.setPixmap(self.windowIcon().pixmap(QSize(20, 20), self.devicePixelRatioF()))
         header_layout.addWidget(logo)
         header_layout.addSpacing(2)
 
@@ -263,10 +268,9 @@ class SplitPasteWindow(QWidget):
 
         self.count_badge = QLabel("0条", self.header_bar)
         self.count_badge.setObjectName("CountBadge")
-        self.count_badge.setFixedHeight(21)
+        self.count_badge.setFixedHeight(20)
         self.count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.count_badge.setMinimumWidth(24)
-        self.count_badge.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.count_badge.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         header_layout.addWidget(self.count_badge)
 
         header_layout.addStretch()
@@ -308,8 +312,8 @@ class SplitPasteWindow(QWidget):
         hide_btn = QPushButton("—", self.header_bar)
         hide_btn.setObjectName("HeaderIconBtn")
         hide_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        hide_btn.setToolTip("最小化到任务栏")
-        hide_btn.clicked.connect(self._animate_minimize)
+        hide_btn.setToolTip("收起到系统托盘")
+        hide_btn.clicked.connect(self._animate_hide)
         header_layout.addWidget(hide_btn)
 
         self.close_btn = QPushButton("×", self.header_bar)
@@ -328,8 +332,9 @@ class SplitPasteWindow(QWidget):
         for button in self._toolbar.values():
             button.setAccessibleName(button.toolTip())
             button.setText("")
-            button.setFixedSize(25, 26)
-            button.setIconSize(QSize(17, 17))
+            button.setFixedSize(24, 24)
+            button.setIconSize(QSize(16, 16))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
         main_layout.addWidget(self.header_bar)
 
         # --- Body container ---
@@ -341,10 +346,10 @@ class SplitPasteWindow(QWidget):
         # --- Delimiters row ---
         delim_row = QHBoxLayout()
         delim_row.setSpacing(5)
-        delim_lbl = QLabel("拆分", self.root_container)
-        delim_lbl.setObjectName("SectionLabel")
-        delim_lbl.setFixedWidth(32)
-        delim_row.addWidget(delim_lbl)
+        self._delim_lbl = QLabel("拆分", self.root_container)
+        self._delim_lbl.setObjectName("SectionLabel")
+        self._delim_lbl.setFixedWidth(32)
+        delim_row.addWidget(self._delim_lbl)
 
         self.btn_comma = self._make_pill("逗号", checked=True)
         self.btn_semicolon = self._make_pill("分号", checked=True)
@@ -372,10 +377,10 @@ class SplitPasteWindow(QWidget):
         # --- Post-paste key row ---
         post_row = QHBoxLayout()
         post_row.setSpacing(5)
-        post_lbl = QLabel("跳格", self.root_container)
-        post_lbl.setObjectName("SectionLabel")
-        post_lbl.setFixedWidth(32)
-        post_row.addWidget(post_lbl)
+        self._post_lbl = QLabel("跳格", self.root_container)
+        self._post_lbl.setObjectName("SectionLabel")
+        self._post_lbl.setFixedWidth(32)
+        post_row.addWidget(self._post_lbl)
 
         self.post_key_group = QButtonGroup(self)
         self.post_key_group.setExclusive(True)
@@ -391,6 +396,9 @@ class SplitPasteWindow(QWidget):
             btn.setObjectName("PostKeyBtn")
             btn.setCheckable(True)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked, k=key_id: self._set_post_key(k))
             self.post_key_group.addButton(btn)
             self._post_key_buttons[key_id] = btn
@@ -399,23 +407,27 @@ class SplitPasteWindow(QWidget):
 
         # --- Action buttons row ---
         action_row = QHBoxLayout()
-        action_row.setSpacing(5)
+        action_row.setSpacing(6)
 
         self.read_btn = QPushButton("读取", self.root_container)
         self.read_btn.setObjectName("SecondaryActionBtn")
         self.read_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.read_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.read_btn.clicked.connect(lambda: self.load_from_clipboard(force=True))
         action_row.addWidget(self.read_btn)
 
         self.next_btn = QPushButton("粘贴下一项", self.root_container)
         self.next_btn.setObjectName("PrimaryActionBtn")
         self.next_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.next_btn.setMinimumWidth(96)
+        self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn.clicked.connect(self.paste_next_item)
         action_row.addWidget(self.next_btn, stretch=1)
 
         self.reset_btn = QPushButton("重置", self.root_container)
         self.reset_btn.setObjectName("SecondaryActionBtn")
         self.reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_btn.setToolTip("清除当前批次的处理标记")
         self.reset_btn.clicked.connect(self._reset_pasted_state)
         action_row.addWidget(self.reset_btn)
@@ -423,6 +435,7 @@ class SplitPasteWindow(QWidget):
         self.clear_btn = QPushButton("清空", self.root_container)
         self.clear_btn.setObjectName("SecondaryActionBtn")
         self.clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.setToolTip("清理 SplitPaste 历史，不影响 Win+V")
         self.clear_btn.clicked.connect(lambda: self._request_clear_history(self._config.persist_history))
         action_row.addWidget(self.clear_btn)
@@ -433,6 +446,7 @@ class SplitPasteWindow(QWidget):
         attention_layout = QVBoxLayout(self._attention_panel)
         attention_layout.setContentsMargins(0, 0, 0, 0)
         self._attention_label = QLabel("本项可能已填入。请核对原目标后选择：", self._attention_panel)
+        self._attention_label.setObjectName("HintText")
         self._attention_label.setWordWrap(True)
         attention_layout.addWidget(self._attention_label)
         options = QHBoxLayout()
@@ -445,6 +459,7 @@ class SplitPasteWindow(QWidget):
             button = QPushButton(title, self._attention_panel)
             button.setObjectName("SecondaryActionBtn")
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(hint)
             button.clicked.connect(lambda _, decision=action: self._resolve_paste(decision))
             self._attention_buttons[action] = button
@@ -457,6 +472,7 @@ class SplitPasteWindow(QWidget):
         preview_layout = QVBoxLayout(self._excel_panel)
         preview_layout.setContentsMargins(0, 0, 0, 0)
         self._excel_label = QLabel(self._excel_panel)
+        self._excel_label.setObjectName("HintText")
         self._excel_label.setTextFormat(Qt.TextFormat.PlainText)
         self._excel_label.setWordWrap(True)
         preview_layout.addWidget(self._excel_label)
@@ -464,6 +480,7 @@ class SplitPasteWindow(QWidget):
         for label, callback in (("确认覆盖", self._confirm_excel), ("取消", self._cancel_excel)):
             button = QPushButton(label, self._excel_panel)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setObjectName("SecondaryActionBtn")
             button.clicked.connect(callback)
             preview_actions.addWidget(button)
@@ -516,13 +533,17 @@ class SplitPasteWindow(QWidget):
         btn.setCheckable(True)
         btn.setChecked(checked)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setMinimumWidth(0)
+        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         return btn
 
     def _apply_config_to_ui(self) -> None:
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
-            appearance = self._config.appearance_for('main') if self._config.theme == CUSTOM_THEME else builtin_appearance(self._config.theme)
+            is_custom = self._config.is_custom_theme()
+            appearance = self._config.appearance_for('main') if is_custom else builtin_appearance(self._config.theme)
             self.root_container.set_appearance(appearance)
             self.setStyleSheet(get_stylesheet(self._config.theme, appearance))
             colors = palette(self._config.theme, appearance)
@@ -556,6 +577,26 @@ class SplitPasteWindow(QWidget):
 
             self._history.set_max_entries(self._config.max_history)
 
+            lang = self._config.language
+            self._delim_lbl.setText(tr("split_lbl", lang))
+            self._post_lbl.setText(tr("post_lbl", lang))
+            self.btn_comma.setText(tr("comma", lang))
+            self.btn_semicolon.setText(tr("semicolon", lang))
+            self.btn_space.setText(tr("space", lang))
+            self.btn_tab.setText(tr("tab", lang))
+            self.btn_newline.setText(tr("newline", lang))
+            self._post_key_buttons["down"].setText(tr("post_down", lang))
+            self._post_key_buttons["right"].setText(tr("post_right", lang))
+            self._post_key_buttons["none"].setText(tr("post_none", lang))
+            self.read_btn.setText(tr("read_btn", lang))
+            self.reset_btn.setText(tr("reset_btn", lang))
+            self.clear_btn.setText(tr("clear_btn", lang))
+            if not (self._queue.jobs or self._queue.timer.isActive() or self._queue.attention is not None):
+                self.next_btn.setText(tr("next_btn", lang))
+                self.status_label.setText(tr("status_ready", lang))
+            if self._empty_hint is not None:
+                self._empty_hint.setText(tr("empty_hint", lang))
+
             self.read_btn.setToolTip(
                 f"读取当前剪贴板并加入历史 ({self._config.hotkey_split_clip})"
             )
@@ -571,6 +612,54 @@ class SplitPasteWindow(QWidget):
             self._syncing_ui = False
 
         self._apply_window_style()
+        self._sync_rotation_timer()
+
+    def _valid_rotation_queue(self) -> list[str]:
+        return [
+            key for key in self._config.rotation_queue
+            if key in THEMES or self._config.is_custom_theme(key)
+        ]
+
+    def _sync_rotation_timer(self) -> None:
+        if not hasattr(self, "_rotation_timer"):
+            return
+        if (
+            self._config.rotation_enabled
+            and self._config.rotation_trigger == "interval"
+            and len(self._valid_rotation_queue()) >= 2
+        ):
+            interval_ms = max(1, int(self._config.rotation_interval_minutes)) * 60_000
+            if self._rotation_timer.interval() != interval_ms or not self._rotation_timer.isActive():
+                self._rotation_timer.start(interval_ms)
+        else:
+            self._rotation_timer.stop()
+
+    def _advance_theme_rotation(self, save: bool = True) -> None:
+        queue = self._valid_rotation_queue()
+        if not queue:
+            return
+        if len(queue) == 1:
+            next_theme = queue[0]
+            self._config.rotation_index = 0
+        elif self._config.rotation_mode == "random":
+            choices = [item for item in queue if item != self._config.theme] or queue
+            next_theme = random.choice(choices)
+            if next_theme in queue:
+                self._config.rotation_index = queue.index(next_theme)
+        else:
+            if self._config.theme in queue:
+                idx = (queue.index(self._config.theme) + 1) % len(queue)
+            else:
+                idx = (self._config.rotation_index + 1) % len(queue)
+            self._config.rotation_index = idx
+            next_theme = queue[idx]
+        if next_theme == self._config.theme:
+            return
+        self._config.theme = next_theme
+        self._apply_config_to_ui()
+        self._rebuild_history_view()
+        if save:
+            self._save_current_config()
 
     def _save_current_config(self) -> None:
         if not self._persist_config:
@@ -1102,12 +1191,24 @@ class SplitPasteWindow(QWidget):
             ocr_count = max(0, self._entry_counts.get(entry.entry_id, 0) - 1)
             self._set_status(f"图片已识别（拆出 {ocr_count} 项，点击条目即可粘贴）")
 
+    def _delimiter_cols(self) -> int:
+        return max(4, min(8, (self.width() - 57) // 68))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "custom_buttons") and self.custom_buttons:
+            cols = self._delimiter_cols()
+            if cols != getattr(self, "_last_delim_cols", 4):
+                self._refresh_delimiters()
+
     def _refresh_delimiters(self) -> None:
         container = QWidget()
         container.setObjectName("ItemsContainer")
         grid = QGridLayout(container)
         grid.setContentsMargins(37, 0, 0, 0)
         grid.setSpacing(5)
+        cols = self._delimiter_cols()
+        self._last_delim_cols = cols
         self.custom_buttons = {}
         for i, (token, enabled) in enumerate(self._config.delimiter_states().items()):
             label = token.replace(" ", "␣")
@@ -1117,12 +1218,12 @@ class SplitPasteWindow(QWidget):
             button.setFixedHeight(26)
             button.setToolTip(f"自定义分隔符「{label}」")
             button.toggled.connect(self._on_delimiter_toggled)
-            grid.addWidget(button, i // 4, i % 4)
+            grid.addWidget(button, i // cols, i % cols)
             self.custom_buttons[token] = button
-        for column in range(4):
+        for column in range(cols):
             grid.setColumnStretch(column, 1)
         self.custom_area.setWidget(container)
-        rows = (len(self.custom_buttons) + 3) // 4
+        rows = (len(self.custom_buttons) + cols - 1) // cols
         self.custom_area.setFixedHeight(max(0, min(2, rows) * 31 - 5))
         self.custom_area.setVisible(bool(rows))
 
@@ -1174,7 +1275,8 @@ class SplitPasteWindow(QWidget):
                 empty.setObjectName("EmptyHint")
                 empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 empty.setWordWrap(True)
-                self.items_layout.insertWidget(0, empty)
+                empty.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+                self.items_layout.insertWidget(1, empty)
                 self._empty_hint = empty
             self._next_target = None
             self._update_count_badge()
@@ -1325,6 +1427,7 @@ class SplitPasteWindow(QWidget):
             del_btn = QPushButton("×", group_frame)
             del_btn.setObjectName("GroupDeleteBtn")
             del_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             del_btn.setToolTip("删除此条历史记录")
             del_btn.clicked.connect(lambda _c, eid=entry.entry_id: self._delete_history_entry(eid))
             hdr_row.addWidget(del_btn)
@@ -1895,6 +1998,9 @@ class SplitPasteWindow(QWidget):
             self.move(self._visible_position(self.pos()))
             return
         self._stop_active_animation()
+        if self._initial_show_done and self._config.rotation_enabled and self._config.rotation_trigger == "window_open":
+            self._advance_theme_rotation()
+        self._initial_show_done = True
 
         target_pos = self._visible_position(self._rest_pos if self._rest_pos is not None else self.pos())
         start_pos = QPoint(target_pos.x(), target_pos.y() + 14)
@@ -1983,7 +2089,10 @@ class SplitPasteWindow(QWidget):
         super().changeEvent(event)
 
     def _animate_hide(self) -> None:
-        """Hide the window to tray with a smooth fade-out and downward slide."""
+        """Hide the window to tray only when there is a way to show it again."""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._set_status("系统托盘不可用，窗口仍保持显示")
+            return
         saved = self._leave_edge(restore=False)
         if not self.isVisible() or self.isMinimized():
             self.hide()

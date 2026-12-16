@@ -2,7 +2,7 @@
 
 from string import Template
 
-from splitpaste.appearance import Appearance, relative_luminance
+from splitpaste.appearance import Appearance, CUSTOM_PRESET_PREFIX, relative_luminance
 from splitpaste.themes import BUILTINS, CUSTOM_THEME, builtin_appearance, is_islands, palette as theme_palette
 
 
@@ -20,8 +20,12 @@ def readable_text(preferred: str, *backgrounds: str) -> str:
     return max(('#000000', '#FFFFFF'), key=minimum_contrast)
 
 
+def _is_custom_key(theme: str) -> bool:
+    return theme == CUSTOM_THEME or (isinstance(theme, str) and theme.startswith(CUSTOM_PRESET_PREFIX))
+
+
 def palette(theme: str, appearance=None) -> dict[str, str]:
-    if theme != CUSTOM_THEME:
+    if not _is_custom_key(theme):
         return theme_palette(theme)
     appearance = Appearance.from_value(appearance)
     base = 'dark' if appearance.dark_base else 'light'
@@ -57,29 +61,31 @@ QFrame#HeaderBar {
 }
 QLabel#TitleLabel { font: 700 15px "Segoe UI"; }
 QLabel#CountBadge {
-    color: $active; background: $tint; border-radius: 8px;
-    padding: 2px 6px; font-size: 11px; font-weight: 600;
+    color: $active; background: $tint; border-radius: 9px;
+    padding: 2px 7px; font-size: 11px; font-weight: 600;
 }
 QPushButton { border: none; background: transparent; border-radius: 6px; }
 QPushButton:hover { background: $hover; }
-QPushButton#HeaderIconBtn:checked { background: $tint; }
-QPushButton#HeaderIconBtn[listen="true"]:checked { background: $mint; }
+QPushButton#HeaderIconBtn, QPushButton#CloseBtn { border-radius: 7px; }
+QPushButton#HeaderIconBtn:checked { background: $tint; border: 1px solid $outline; }
+QPushButton#HeaderIconBtn[listen="true"]:checked { background: $mint; border: 1px solid $done; }
 QPushButton#CloseBtn:hover, QPushButton#GroupDeleteBtn:hover { background: $rose; color: $danger; }
 QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint { color: $muted; }
-QLabel#StatusBar, QLabel#HintText { font-size: 11px; padding: 2px; }
-QLabel#EmptyHint { padding: 22px 10px; }
+QLabel#SectionLabel { font-size: 11px; font-weight: 600; }
+QLabel#StatusBar, QLabel#HintText { font-size: 11px; padding: 4px 8px; border-radius: 7px; }
+QLabel#EmptyHint { padding: 20px 16px; border-radius: 12px; line-height: 1.5; }
 QPushButton#PillBtn, QPushButton#PostKeyBtn, QPushButton#SecondaryActionBtn {
-    background: $panel; color: $muted; border: 1px solid $edge; padding: 4px 2px;
+    background: $panel; color: $muted; border: 1px solid $edge; border-radius: 7px; padding: 4px 4px;
 }
 QPushButton#PillBtn:hover, QPushButton#PostKeyBtn:hover, QPushButton#SecondaryActionBtn:hover {
-    border-color: $outline; color: $ink;
+    border-color: $outline; color: $ink; background: $hover;
 }
 QPushButton#PillBtn:checked, QPushButton#PostKeyBtn:checked {
-    background: $tint; border-color: $outline; color: $active; font-weight: 600;
+    background: $tint; border: 1.5px solid $outline; color: $active; font-weight: 600;
 }
-QPushButton#SecondaryActionBtn { color: $ink; padding: 6px 8px; }
+QPushButton#SecondaryActionBtn { color: $ink; padding: 6px 9px; }
 QPushButton#PrimaryActionBtn {
-    background: $accent; color: $on; padding: 7px 10px; font-weight: 600; border-radius: 7px;
+    background: $accent; color: $on; padding: 7px 12px; font-weight: 600; border-radius: 8px;
 }
 QPushButton#PrimaryActionBtn:hover { background: $strong; }
 QPushButton#PrimaryActionBtn:pressed { background: $pressed; }
@@ -90,6 +96,16 @@ QScrollBar::handle:vertical { background: $scroll; border-radius: 2px; min-heigh
 QScrollBar::handle:vertical:hover { background: $muted; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 5px; margin: 0px 2px; }
+QScrollBar::handle:horizontal { background: $scroll; border-radius: 2px; min-width: 24px; }
+QScrollBar::handle:horizontal:hover { background: $muted; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+QProgressBar {
+    background: $canvas; color: $ink; border: 1px solid $edge;
+    border-radius: 5px; text-align: center; min-height: 14px; font-size: 11px;
+}
+QProgressBar::chunk { background: $accent; border-radius: 4px; }
 QFrame#HistoryGroup { background: $panel; border: 1px solid $edge; border-radius: 10px; }
 QPushButton#GroupToggleBtn {
     color: $muted; text-align: left; padding: 3px 4px; font-size: 11px; font-weight: 600;
@@ -107,7 +123,7 @@ QPushButton#ItemCard[state="pending"] { background: $waiting; color: $queued; }
 QPushButton#ItemCard:hover { border-color: $outline; }
 QPushButton#ItemCard:pressed { background: $hover; }
 QTabWidget::pane { background: $panel; border: 1px solid $edge; border-radius: 8px; padding: 8px; }
-QTabBar::tab { color: $muted; padding: 8px 12px; border-bottom: 2px solid transparent; }
+QTabBar::tab { color: $muted; padding: 8px 12px; margin-right: 4px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $active; border-color: $accent; font-weight: 600; }
 QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QMenu, QComboBox QAbstractItemView {
     background: $panel; color: $ink; border: 1px solid $edge; border-radius: 6px;
@@ -115,15 +131,16 @@ QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QMenu
 }
 QListWidget::item { padding: 3px; }
 QListWidget::item:selected { background: $tint; color: $active; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: $accent; }
-QLineEdit:disabled { background: $canvas; color: $muted; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: $outline; }
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background: $canvas; color: $muted; }
+QCheckBox:disabled { color: $muted; }
 QCheckBox { spacing: 6px; }
-QCheckBox::indicator {
-    width: 13px; height: 13px; border-radius: 4px;
-    border: 1px solid $scroll; background: $canvas;
+QCheckBox::indicator, QListWidget::indicator {
+    width: 14px; height: 14px; border-radius: 4px;
+    border: 1.5px solid $scroll; background: $canvas;
 }
-QCheckBox::indicator:hover { border-color: $accent; }
-QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
+QCheckBox::indicator:hover, QListWidget::indicator:hover { border-color: $accent; }
+QCheckBox::indicator:checked, QListWidget::indicator:checked { background: $accent; border-color: $accent; }
 QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
     width: 22px; border: none; background: $hover; border-radius: 4px;
 }
@@ -142,10 +159,12 @@ QSlider::handle:horizontal { background: $accent; width: 14px; margin: -5px 0; b
 _CUSTOM_QSS = Template("""
 QWidget#RootContainer, QDialog#SettingsDialog { background: transparent; }
 QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab {
-    background: $panel; color: $ink; border-radius: 5px;
+    background: $panel; color: $ink; border-radius: 6px;
 }
-QLabel#SectionLabel { padding: 4px 2px; }
-QLabel#StatusBar, QLabel#HintText { padding: 3px 5px; }
+QTabBar::tab { padding: 7px 13px; margin-right: 5px; margin-bottom: 4px; }
+QLabel#SectionLabel { padding: 4px 3px; }
+QLabel#StatusBar, QLabel#HintText { padding: 4px 8px; border-radius: 7px; }
+QLabel#EmptyHint { border: 1px solid $edge; border-radius: 12px; padding: 20px 16px; }
 QTabBar::tab:selected { background: $tint; color: $active; }
 QPushButton#ItemCard { border-color: $edge; }
 QPushButton#ItemCard[state="pasted"] { border-color: $done_border; }
@@ -177,8 +196,13 @@ def _rgba(hex_color: str, alpha: int) -> str:
 _TRANSLUCENT_QSS = Template("""
 QFrame#HeaderBar, QFrame#HistoryGroup, QTabWidget::pane { background: $panel_a; }
 QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab { background: $panel_a; }
+QTabBar::tab:hover { background: $hover_a; }
 QTabBar::tab:selected { background: $tint_a; }
+QPushButton#HeaderIconBtn:hover { background: $hover_a; }
+QPushButton#HeaderIconBtn:checked { background: $tint_a; }
+QPushButton#HeaderIconBtn[listen="true"]:checked { background: $mint_a; }
 QPushButton#PillBtn, QPushButton#PostKeyBtn, QPushButton#SecondaryActionBtn { background: $panel_a; }
+QPushButton#PillBtn:hover, QPushButton#PostKeyBtn:hover, QPushButton#SecondaryActionBtn:hover { background: $hover_a; }
 QPushButton#PillBtn:checked, QPushButton#PostKeyBtn:checked { background: $tint_a; }
 QPushButton#PrimaryActionBtn { background: $accent_a; color: $primary_on; }
 QPushButton#PrimaryActionBtn:hover { background: $strong_a; }
@@ -193,25 +217,28 @@ QPushButton#ItemCard[state="pending"]:pressed,
 QPushButton#ItemCard[state="next"]:pressed { background: $hover_a; }
 QPushButton#SecondaryActionBtn:disabled { background: $canvas_a; }
 QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox { background: $panel_a; }
+QComboBox QAbstractItemView, QMenu { background: $panel; }
 """)
 
 
 def get_stylesheet(theme: str, appearance=None) -> str:
     colors = palette(theme, appearance)
     rules = _QSS.substitute(colors)
-    preset = builtin_appearance(theme) if theme != CUSTOM_THEME else None
-    if theme == CUSTOM_THEME or preset is not None:
-        parsed = Appearance.from_value(appearance) if theme == CUSTOM_THEME else preset
+    is_custom = _is_custom_key(theme)
+    preset = builtin_appearance(theme) if not is_custom else None
+    if is_custom or preset is not None:
+        parsed = Appearance.from_value(appearance) if is_custom else preset
         base_theme = 'dark' if parsed.dark_base else 'light'
         base = BUILTINS[base_theme][1]
-        done_border = base['done'] if theme == CUSTOM_THEME else colors['done']
-        queued_border = base['queued'] if theme == CUSTOM_THEME else colors['queued']
+        done_border = base['done'] if is_custom else colors['done']
+        queued_border = base['queued'] if is_custom else colors['queued']
         rules += _CUSTOM_QSS.substitute(colors, done_border=done_border, queued_border=queued_border)
         if is_islands(theme):
             rules += _ISLAND_RULES.substitute(colors)
         alpha = round(parsed.control_opacity * 255)
         if alpha < 255:
             rules += _TRANSLUCENT_QSS.substitute(
+                panel=colors['panel'],
                 panel_a=_rgba(colors['panel'], alpha),
                 canvas_a=_rgba(colors['canvas'], alpha),
                 hover_a=_rgba(colors['hover'], alpha),

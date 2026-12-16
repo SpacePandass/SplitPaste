@@ -387,3 +387,127 @@ def test_control_opacity_persists_and_generates_translucent_qss(qt, tmp_path):
     editor.control_opacity_slider.setValue(70)
     assert editor.appearance().control_opacity == pytest.approx(0.7)
     editor.deleteLater()
+
+
+def test_saved_custom_presets_roundtrip_and_settings_crud(qt, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from splitpaste.appearance import CustomThemePreset
+    from splitpaste.settings_dialog import SettingsDialog
+    from splitpaste.styles import get_stylesheet
+
+    preset_a = CustomThemePreset(
+        preset_id='preset_a', name='主题 A', custom_shared=True,
+        main_appearance=Appearance(font_color='#112233', control_opacity=0.6),
+    )
+    preset_b = CustomThemePreset(
+        preset_id='preset_b', name='主题 B', custom_shared=False,
+        main_appearance=Appearance(font_color='#445566'),
+        settings_appearance=Appearance(font_color='#abcdef'),
+    )
+    cfg = AppConfig(
+        theme=preset_b.theme_key,
+        saved_custom_themes=[preset_a, preset_b],
+        rotation_enabled=True,
+        rotation_queue=[preset_a.theme_key, 'dark', preset_b.theme_key],
+        rotation_trigger='interval',
+        rotation_mode='random',
+        rotation_interval_minutes=15,
+    )
+    path = tmp_path / 'settings.json'
+    save_config(cfg, path)
+    loaded = load_config(path)
+    assert [p.name for p in loaded.saved_custom_themes] == ['主题 A', '主题 B']
+    assert loaded.theme == preset_b.theme_key
+    assert loaded.appearance_for('main').font_color == '#445566'
+    assert loaded.appearance_for('settings').font_color == '#abcdef'
+    assert 'rgba(' in get_stylesheet(preset_a.theme_key, loaded.appearance_for('main', preset_a.theme_key))
+
+    dialog = SettingsDialog(loaded)
+    try:
+        assert dialog.custom_preset_combo.currentData() == 'preset_b'
+        monkeypatch.setattr(QInputDialog, 'getText', staticmethod(lambda *a, **kw: ('我的新主题', True)))
+        dialog._rename_current_preset()
+        assert dialog.custom_preset_combo.currentText() == '我的新主题'
+        dialog._delete_current_preset()
+        assert len(dialog._saved_presets) == 1
+        dialog._on_save()
+        saved = dialog.result_config()
+        assert [p.name for p in saved.saved_custom_themes] == ['主题 A']
+        assert preset_b.theme_key not in saved.rotation_queue
+    finally:
+        dialog.deleteLater()
+
+
+def test_theme_rotation_sequential_random_and_triggers(qt):
+    from splitpaste.app import SplitPasteWindow
+    from splitpaste.appearance import CustomThemePreset
+
+    preset_a = CustomThemePreset(
+        preset_id='pa', name='A', main_appearance=Appearance(font_color='#123456')
+    )
+    cfg = AppConfig(
+        theme='light',
+        auto_listen=False,
+        enable_hotkeys=False,
+        saved_custom_themes=[preset_a],
+        rotation_enabled=True,
+        rotation_queue=['light', 'dark', preset_a.theme_key],
+        rotation_trigger='window_open',
+        rotation_mode='sequential',
+    )
+    win = SplitPasteWindow(cfg, persist_config=False)
+    try:
+        win._advance_theme_rotation(save=False)
+        assert win._config.theme == 'dark'
+        win._advance_theme_rotation(save=False)
+        assert win._config.theme == preset_a.theme_key
+        win._advance_theme_rotation(save=False)
+        assert win._config.theme == 'light'
+
+        win._config.rotation_mode = 'random'
+        for _ in range(5):
+            prev = win._config.theme
+            win._advance_theme_rotation(save=False)
+            assert win._config.theme != prev
+
+        win._config.rotation_trigger = 'interval'
+        win._config.rotation_interval_minutes = 5
+        win._sync_rotation_timer()
+        assert win._rotation_timer.isActive()
+        assert win._rotation_timer.interval() == 5 * 60_000
+        win._config.rotation_enabled = False
+        win._sync_rotation_timer()
+        assert not win._rotation_timer.isActive()
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_system_settings_tab_language_autostart_exit_and_opacity(qt, monkeypatch, tmp_path):
+    import splitpaste.settings_dialog as settings_mod
+
+    called = []
+    monkeypatch.setattr(settings_mod, "set_auto_start", lambda enabled: called.append(enabled) or True)
+    cfg = AppConfig(language="zh_CN", auto_start=False, close_action="minimize", opacity=1.0, enable_hotkeys=False)
+    dialog = settings_mod.SettingsDialog(cfg)
+    try:
+        assert dialog.tabs.count() == 5
+        assert dialog.tabs.tabText(4) == "系统设置"
+        dialog.language_combo.setCurrentIndex(dialog.language_combo.findData("en_US"))
+        assert dialog.tabs.tabText(4) == "System"
+        dialog.chk_auto_start.setChecked(True)
+        dialog.close_action_combo.setCurrentIndex(dialog.close_action_combo.findData("exit"))
+        dialog.opacity_slider.setValue(80)
+        dialog._on_save()
+        saved = dialog.result_config()
+        assert saved.language == "en_US"
+        assert saved.auto_start is True
+        assert saved.close_action == "exit"
+        assert saved.opacity == pytest.approx(0.8)
+        assert called == [True]
+        path = tmp_path / "settings.json"
+        save_config(saved, path)
+        assert load_config(path).language == "en_US"
+        assert load_config(path).auto_start is True
+    finally:
+        dialog.deleteLater()

@@ -849,9 +849,40 @@ def test_unpin_allows_taskbar_activation(window, monkeypatch):
         window._on_toggle_pin(pinned)
         assert styles[win_input.GWL_STYLE] & win_input.WS_MINIMIZEBOX
         ex = styles[win_input.GWL_EXSTYLE]
-        assert ex & win_input.WS_EX_APPWINDOW
+        assert ex & win_input.WS_EX_TOOLWINDOW
+        assert not (ex & win_input.WS_EX_APPWINDOW)
         assert bool(ex & win_input.WS_EX_NOACTIVATE) == pinned
         assert bool(ex & win_input.WS_EX_TOPMOST) == pinned
+
+
+def test_hide_without_tray_keeps_window_visible(window, monkeypatch):
+    monkeypatch.setattr(app.QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
+    hide = Mock()
+    monkeypatch.setattr(window, "hide", hide)
+    window.show()
+    window._animate_hide()
+    assert window.isVisible()
+    assert window._anim_group is None
+    assert "系统托盘不可用" in window.status_label.text()
+    hide.assert_not_called()
+
+
+def test_rotation_refreshes_existing_excel_grid_without_losing_batch(window):
+    first = window.add_clipboard_text("A,B")
+    first.pasted_indices.add(0)
+    entry = window.add_clipboard_text("1\t2\n3\t4", is_excel=True)
+    old_frame = window._group_frames[entry.entry_id][1]
+    old_grid = old_frame.findChild(app.excel.ExcelGrid)
+    assert old_grid is not None
+    theme = window._config.theme
+    window._config.rotation_queue = [theme, "dark"]
+    window._advance_theme_rotation(save=False)
+    new_frame = window._group_frames[entry.entry_id][1]
+    new_grid = new_frame.findChild(app.excel.ExcelGrid)
+    assert window._config.theme == "dark"
+    assert new_grid is not None and new_grid is not old_grid
+    assert new_grid.styleSheet() != old_grid.styleSheet()
+    assert window._active_entry_id == entry.entry_id and first.pasted_indices == {0}
 
 
 def test_right_click_feedback_without_paste(window):

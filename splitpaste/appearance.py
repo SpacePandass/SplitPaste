@@ -1,7 +1,8 @@
 """Serializable custom appearance values shared by the two window types."""
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 import math
 import re
+import uuid
 
 
 def _number(value, fallback, minimum, maximum):
@@ -67,4 +68,43 @@ class Appearance:
             blur=_number(self.blur, 0, 0, 40),
             font_color=color.lower(),
             fit_mode=self.fit_mode if self.fit_mode in ('cover', 'contain') else 'cover',
+        )
+
+
+CUSTOM_PRESET_PREFIX = 'custom_preset:'
+
+
+@dataclass
+class CustomThemePreset:
+    preset_id: str = ''
+    name: str = '自定义主题'
+    custom_shared: bool = True
+    main_appearance: Appearance = field(default_factory=Appearance)
+    settings_appearance: Appearance = field(default_factory=Appearance)
+
+    @property
+    def theme_key(self) -> str:
+        return f'{CUSTOM_PRESET_PREFIX}{self.preset_id}'
+
+    @classmethod
+    def from_value(cls, value):
+        if isinstance(value, cls):
+            raw = {f.name: getattr(value, f.name) for f in fields(cls)}
+        elif isinstance(value, dict):
+            raw = {f.name: value[f.name] for f in fields(cls) if f.name in value}
+        else:
+            raw = {}
+        return cls(**raw).sanitized()
+
+    def sanitized(self):
+        pid = self.preset_id if isinstance(self.preset_id, str) else ''
+        pid = re.sub(r'[^a-zA-Z0-9_-]', '', pid)[:40] or uuid.uuid4().hex[:8]
+        title = self.name.strip() if isinstance(self.name, str) else ''
+        title = title[:40] or '自定义主题'
+        return CustomThemePreset(
+            preset_id=pid,
+            name=title,
+            custom_shared=self.custom_shared is True,
+            main_appearance=Appearance.from_value(self.main_appearance),
+            settings_appearance=Appearance.from_value(self.settings_appearance),
         )
