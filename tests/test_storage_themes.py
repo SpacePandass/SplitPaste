@@ -110,3 +110,28 @@ def test_invalid_theme_not_installed(tmp_path, bad):
     with pytest.raises(ValueError):
         themes.import_theme(source)
     assert not list((storage.get_app_data_dir() / "themes").glob("*.json"))
+
+
+def test_builtin_image_themes_assets_contrast_and_styles():
+    from splitpaste.styles import contrast_ratio
+
+    pairs = (
+        ("ink", "panel"), ("ink", "canvas"), ("ink", "hover"),
+        ("muted", "panel"), ("muted", "canvas"),
+        ("active", "tint"), ("done", "mint"), ("queued", "waiting"), ("danger", "rose"),
+        ("on", "accent"), ("on", "strong"), ("on", "pressed"),
+    )
+    presets = [key for key in themes.BUILTINS if key not in ("light", "dark")]
+    assert len(presets) == 15
+    for key in presets:
+        colors = themes.palette(key)
+        appearance = themes.builtin_appearance(key)
+        assert appearance is not None
+        assert Path(appearance.image_path).is_file(), f"Missing asset for {key}"
+        assert 0.5 <= appearance.control_opacity < 1.0
+        for fg, bg in pairs:
+            assert contrast_ratio(colors[fg], colors[bg]) >= 4.5, (key, fg, bg)
+        qss = get_stylesheet(key)
+        assert "rgba(" in qss
+        if themes.is_islands(key):
+            assert "border-radius: 15px" in qss

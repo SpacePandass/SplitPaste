@@ -9,6 +9,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -58,7 +59,7 @@ from splitpaste.ocr_pack import (
 )
 from splitpaste.storage import get_app_data_dir
 from splitpaste.styles import get_stylesheet, palette
-from splitpaste.themes import CUSTOM_THEME, THEMES, import_theme, reload_themes
+from splitpaste.themes import CUSTOM_THEME, THEMES, builtin_appearance, import_theme, reload_themes
 from splitpaste.win_input import parse_hotkey
 
 
@@ -126,8 +127,8 @@ class SettingsDialog(QDialog):
 
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
-        self.setMinimumWidth(620)
-        self.resize(820, 620)
+        self.setMinimumWidth(520)
+        self.resize(800, 620)
 
         self._build_ui()
         self._load_values(self._initial_config)
@@ -419,36 +420,34 @@ class SettingsDialog(QDialog):
         self.custom_target.addItem('设置窗口', 'settings')
         self.custom_target.setEnabled(False)
         target_row.addWidget(self.custom_target, 1)
-        enable = QPushButton('启用自定义')
-        enable.setObjectName('PrimaryActionBtn')
-        enable.clicked.connect(lambda: self.theme_combo.setCurrentIndex(self.theme_combo.findData(CUSTOM_THEME)))
-        target_row.addWidget(enable)
+        self.enable_custom_btn = QPushButton('启用自定义')
+        self.enable_custom_btn.setObjectName('PrimaryActionBtn')
+        self.enable_custom_btn.clicked.connect(lambda: self.theme_combo.setCurrentIndex(self.theme_combo.findData(CUSTOM_THEME)))
+        target_row.addWidget(self.enable_custom_btn)
         layout.addLayout(target_row)
-        body = QHBoxLayout()
+        self._custom_body = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._custom_body.setSpacing(14)
         self.appearance_editor = AppearanceEditor()
-        body.addWidget(self.appearance_editor, 1)
+        self.appearance_editor.set_target_size(QSize(self._initial_config.window_width, self._initial_config.window_height))
+        self._custom_body.addWidget(self.appearance_editor, 3)
         preview_column = QVBoxLayout()
         preview_row = QHBoxLayout()
+        preview_row.setSpacing(10)
         self.main_preview = AppearancePreview('main')
         self.settings_preview = AppearancePreview('settings')
-        self.main_preview.setFixedSize(150, 225)
-        self.settings_preview.setFixedSize(190, 170)
         self.main_preview.set_target_size(QSize(self._initial_config.window_width, self._initial_config.window_height))
         self.settings_preview.set_target_size(self.size())
         for label, preview in (('主悬浮窗预览', self.main_preview), ('设置窗口预览', self.settings_preview)):
             column = QVBoxLayout()
             column.addWidget(QLabel(label))
-            column.addWidget(preview, 0, Qt.AlignmentFlag.AlignTop)
-            column.addStretch()
-            preview_row.addLayout(column)
-        preview_column.addLayout(preview_row)
+            column.addWidget(preview, 1)
+            preview_row.addLayout(column, 1)
+        preview_column.addLayout(preview_row, 1)
         hint = QLabel('默认统一。关闭统一后可切换窗口分别调整。\n预览不会写入配置，点击“保存并应用”后生效。')
         hint.setWordWrap(True)
         preview_column.addWidget(hint)
-        preview_column.addStretch()
-        body.addLayout(preview_column)
-        layout.addLayout(body)
-        layout.addStretch()
+        self._custom_body.addLayout(preview_column, 2)
+        layout.addLayout(self._custom_body, 1)
         scroll.setWidget(page)
         page.setAutoFillBackground(False)
         scroll.viewport().setAutoFillBackground(False)
@@ -472,12 +471,23 @@ class SettingsDialog(QDialog):
         self._store_editor()
         self._preview_timer.start()
 
+    def _sync_editor_target_size(self) -> None:
+        if not hasattr(self, 'appearance_editor'):
+            return
+        if self._editing_target == 'settings':
+            self.appearance_editor.set_target_size(self.size())
+        else:
+            self.appearance_editor.set_target_size(
+                QSize(self._initial_config.window_width, self._initial_config.window_height)
+            )
+
     def _on_custom_target_changed(self):
         if self._custom_loading:
             return
         self._store_editor()
         self._editing_target = self.custom_target.currentData()
         value = self._main_appearance if self._editing_target == 'main' else self._settings_appearance
+        self._sync_editor_target_size()
         self.appearance_editor.set_appearance(value)
         self._refresh_custom_previews()
 
@@ -494,6 +504,7 @@ class SettingsDialog(QDialog):
             self.custom_target.setCurrentIndex(0)
         self._editing_target = self.custom_target.currentData()
         value = self._main_appearance if self._editing_target == 'main' else self._settings_appearance
+        self._sync_editor_target_size()
         self.appearance_editor.set_appearance(value)
         self._custom_loading = False
         self._refresh_custom_previews()
@@ -516,6 +527,15 @@ class SettingsDialog(QDialog):
         super().resizeEvent(event)
         if hasattr(self, 'settings_preview'):
             self.settings_preview.set_target_size(self.size())
+        self._sync_editor_target_size()
+        if hasattr(self, '_custom_body'):
+            direction = (
+                QBoxLayout.Direction.LeftToRight
+                if self.width() >= 700
+                else QBoxLayout.Direction.TopToBottom
+            )
+            if self._custom_body.direction() != direction:
+                self._custom_body.setDirection(direction)
 
     def _load_values(self, cfg: AppConfig) -> None:
         theme_idx = self.theme_combo.findData(cfg.theme)
@@ -576,6 +596,7 @@ class SettingsDialog(QDialog):
         self.custom_target.setEnabled(not cfg.custom_shared)
         self.custom_target.setCurrentIndex(0)
         self._editing_target = 'main'
+        self._sync_editor_target_size()
         self.appearance_editor.set_appearance(self._main_appearance)
         self._custom_loading = False
         self._refresh_custom_previews()
@@ -684,8 +705,19 @@ class SettingsDialog(QDialog):
 
     def _on_theme_preview(self) -> None:
         theme = str(self.theme_combo.currentData() or "light")
-        appearance = self._main_appearance if not hasattr(self, 'chk_custom_shared') or self.chk_custom_shared.isChecked() else self._settings_appearance
-        self._paint_appearance = appearance if theme == CUSTOM_THEME else None
+        preset = builtin_appearance(theme)
+        appearance = (
+            preset if preset is not None else (
+                self._main_appearance
+                if not hasattr(self, 'chk_custom_shared') or self.chk_custom_shared.isChecked()
+                else self._settings_appearance
+            )
+        )
+        self._paint_appearance = appearance if (theme == CUSTOM_THEME or preset is not None) else None
+        if hasattr(self, 'enable_custom_btn'):
+            is_custom = theme == CUSTOM_THEME
+            self.enable_custom_btn.setEnabled(not is_custom)
+            self.enable_custom_btn.setText('已启用自定义' if is_custom else '启用自定义')
         colors = palette(theme, appearance)
         self.tick = glyph("check", colors["on"])
         self.down = glyph("down", colors["muted"])
@@ -972,7 +1004,7 @@ class SettingsDialog(QDialog):
     def _reset_defaults(self) -> None:
         defaults = AppConfig()
         self._load_values(defaults)
-        self.setStyleSheet(get_stylesheet(defaults.theme))
+        self._on_theme_preview()
 
     def _on_save(self) -> None:
         hk_next = self.hotkey_next_edit.text().strip()

@@ -3,7 +3,7 @@
 from string import Template
 
 from splitpaste.appearance import Appearance, relative_luminance
-from splitpaste.themes import BUILTINS, CUSTOM_THEME, is_islands, palette as theme_palette
+from splitpaste.themes import BUILTINS, CUSTOM_THEME, builtin_appearance, is_islands, palette as theme_palette
 
 
 def contrast_ratio(first: str, second: str) -> float:
@@ -141,11 +141,11 @@ QSlider::handle:horizontal { background: $accent; width: 14px; margin: -5px 0; b
 
 _CUSTOM_QSS = Template("""
 QWidget#RootContainer, QDialog#SettingsDialog { background: transparent; }
-QLabel#SectionLabel, QLabel#StatusBar, QLabel#EmptyHint, QTabBar::tab {
+QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab {
     background: $panel; color: $ink; border-radius: 5px;
 }
 QLabel#SectionLabel { padding: 4px 2px; }
-QLabel#StatusBar { padding: 3px 5px; }
+QLabel#StatusBar, QLabel#HintText { padding: 3px 5px; }
 QTabBar::tab:selected { background: $tint; color: $active; }
 QPushButton#ItemCard { border-color: $edge; }
 QPushButton#ItemCard[state="pasted"] { border-color: $done_border; }
@@ -167,13 +167,62 @@ QPushButton#ItemCard { border-radius: 10px; }
 """)
 
 
+def _rgba(hex_color: str, alpha: int) -> str:
+    r = int(hex_color[1:3], 16)
+    g = int(hex_color[3:5], 16)
+    b = int(hex_color[5:7], 16)
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+_TRANSLUCENT_QSS = Template("""
+QFrame#HeaderBar, QFrame#HistoryGroup, QTabWidget::pane { background: $panel_a; }
+QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab { background: $panel_a; }
+QTabBar::tab:selected { background: $tint_a; }
+QPushButton#PillBtn, QPushButton#PostKeyBtn, QPushButton#SecondaryActionBtn { background: $panel_a; }
+QPushButton#PillBtn:checked, QPushButton#PostKeyBtn:checked { background: $tint_a; }
+QPushButton#PrimaryActionBtn { background: $accent_a; color: $primary_on; }
+QPushButton#PrimaryActionBtn:hover { background: $strong_a; }
+QPushButton#PrimaryActionBtn:pressed { background: $pressed_a; }
+QPushButton#ItemCard { background: $canvas_a; }
+QPushButton#ItemCard[state="next"] { background: $tint_a; }
+QPushButton#ItemCard[state="pasted"] { background: $mint_a; }
+QPushButton#ItemCard[state="pending"] { background: $waiting_a; }
+QPushButton#ItemCard:pressed,
+QPushButton#ItemCard[state="pasted"]:pressed,
+QPushButton#ItemCard[state="pending"]:pressed,
+QPushButton#ItemCard[state="next"]:pressed { background: $hover_a; }
+QPushButton#SecondaryActionBtn:disabled { background: $canvas_a; }
+QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox { background: $panel_a; }
+""")
+
+
 def get_stylesheet(theme: str, appearance=None) -> str:
     colors = palette(theme, appearance)
     rules = _QSS.substitute(colors)
-    if theme == CUSTOM_THEME:
-        base_theme = 'dark' if Appearance.from_value(appearance).dark_base else 'light'
+    preset = builtin_appearance(theme) if theme != CUSTOM_THEME else None
+    if theme == CUSTOM_THEME or preset is not None:
+        parsed = Appearance.from_value(appearance) if theme == CUSTOM_THEME else preset
+        base_theme = 'dark' if parsed.dark_base else 'light'
         base = BUILTINS[base_theme][1]
-        rules += _CUSTOM_QSS.substitute(colors, done_border=base['done'], queued_border=base['queued'])
+        done_border = base['done'] if theme == CUSTOM_THEME else colors['done']
+        queued_border = base['queued'] if theme == CUSTOM_THEME else colors['queued']
+        rules += _CUSTOM_QSS.substitute(colors, done_border=done_border, queued_border=queued_border)
+        if is_islands(theme):
+            rules += _ISLAND_RULES.substitute(colors)
+        alpha = round(parsed.control_opacity * 255)
+        if alpha < 255:
+            rules += _TRANSLUCENT_QSS.substitute(
+                panel_a=_rgba(colors['panel'], alpha),
+                canvas_a=_rgba(colors['canvas'], alpha),
+                hover_a=_rgba(colors['hover'], alpha),
+                tint_a=_rgba(colors['tint'], alpha),
+                mint_a=_rgba(colors['mint'], alpha),
+                waiting_a=_rgba(colors['waiting'], alpha),
+                accent_a=_rgba(colors['accent'], alpha),
+                strong_a=_rgba(colors['strong'], alpha),
+                pressed_a=_rgba(colors['pressed'], alpha),
+                primary_on=colors['on'] if parsed.control_opacity >= 0.5 else colors['ink'],
+            )
     elif is_islands(theme):
         rules += _ISLAND_RULES.substitute(colors)
     return rules

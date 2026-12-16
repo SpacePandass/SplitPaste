@@ -54,7 +54,7 @@ from splitpaste.background import BackgroundWidget
 from splitpaste.edge_dock import EdgeDock, clamp_position, drag_target, left_button_held
 from splitpaste.storage import get_app_data_dir, legacy_history_marker, migrate_legacy_data, read_legacy_history, write_json
 from splitpaste.ocr_pack import trust_available
-from splitpaste.themes import CUSTOM_THEME, reload_themes
+from splitpaste.themes import CUSTOM_THEME, builtin_appearance, reload_themes
 from splitpaste import __version__, excel, ocr, win_input
 from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
@@ -522,8 +522,8 @@ class SplitPasteWindow(QWidget):
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
-            appearance = self._config.appearance_for('main')
-            self.root_container.set_appearance(appearance if self._config.theme == CUSTOM_THEME else None)
+            appearance = self._config.appearance_for('main') if self._config.theme == CUSTOM_THEME else builtin_appearance(self._config.theme)
+            self.root_container.set_appearance(appearance)
             self.setStyleSheet(get_stylesheet(self._config.theme, appearance))
             colors = palette(self._config.theme, appearance)
             self._edge.set_color(colors["muted"])

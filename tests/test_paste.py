@@ -612,7 +612,8 @@ def test_windows_icon_sizes_match_qt(qt):
 @pytest.mark.parametrize("key", ["light", "dark"])
 def test_default_theme_settings_roundtrip(qt, key, tmp_path):
     dialog = app.SettingsDialog(AppConfig())
-    assert [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())] == ["light", "dark", "custom"]
+    from splitpaste import themes
+    assert [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())] == [*themes.BUILTINS, "custom"]
     dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(key))
     assert dialog.styleSheet() == app.get_stylesheet(key)
     dialog._on_save()

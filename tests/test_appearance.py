@@ -292,3 +292,98 @@ def test_crop_dialog_overrides_dark_system_surface(qt):
         dialog.close()
         dialog.deleteLater()
         qt.setPalette(old_palette)
+
+
+def test_blur_cover_has_no_edge_bleed_and_border_follows_theme(qt, tmp_path):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QColor, QImage
+    from splitpaste.background import BackgroundWidget, render_background
+    from splitpaste.styles import palette
+
+    source = QImage(80, 80, QImage.Format.Format_RGB32)
+    source.fill(QColor('#ff0000'))
+    path = tmp_path / 'solid.png'
+    source.save(str(path))
+    blurred = render_background(Appearance(image_path=str(path), blur=20, fit_mode='cover'), QSize(80, 80))
+    for pt in ((0, 0), (79, 79)):
+        c = blurred.pixelColor(*pt)
+        assert c.red() >= 250 and c.green() <= 10 and c.blue() <= 10
+
+    dark_app = Appearance(font_color='#ffffff')
+    widget = BackgroundWidget()
+    widget.resize(100, 100)
+    widget.set_appearance(dark_app)
+    grabbed = widget.grab().toImage()
+    assert grabbed.pixelColor(50, 0) == QColor(palette('custom', dark_app)['edge'])
+    widget.deleteLater()
+
+
+def test_responsive_custom_tab_and_enable_button(qt):
+    from PySide6.QtWidgets import QBoxLayout
+    from splitpaste.settings_dialog import SettingsDialog
+
+    dialog = SettingsDialog(AppConfig(theme='light', enable_hotkeys=False))
+    try:
+        assert dialog.enable_custom_btn.isEnabled()
+        assert dialog.enable_custom_btn.text() == '启用自定义'
+        dialog.resize(800, 620)
+        dialog.show()
+        qt.processEvents()
+        assert dialog._custom_body.direction() == QBoxLayout.Direction.LeftToRight
+        dialog.resize(540, 620)
+        qt.processEvents()
+        assert dialog._custom_body.direction() == QBoxLayout.Direction.TopToBottom
+        dialog.enable_custom_btn.click()
+        qt.processEvents()
+        assert not dialog.enable_custom_btn.isEnabled()
+        assert dialog.enable_custom_btn.text() == '已启用自定义'
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_crop_target_aspect_ratio_and_editor_helpers(qt, tmp_path):
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QColor, QImage
+    from splitpaste.appearance_editor import CropDialog, _display_image_name
+
+    path = tmp_path / 'wide.png'
+    image = QImage(200, 100, QImage.Format.Format_RGB32)
+    image.fill(QColor('green'))
+    image.save(str(path))
+    dialog = CropDialog(Appearance(image_path=str(path)), target_size=QSize(100, 100))
+    try:
+        assert dialog.chk_lock_ratio is not None
+        dialog.chk_lock_ratio.setChecked(True)
+        assert dialog.canvas.selection.width() == pytest.approx(0.5, abs=0.01)
+        assert dialog.canvas.selection.height() == pytest.approx(1.0, abs=0.01)
+    finally:
+        dialog.deleteLater()
+
+    hashed = tmp_path / 'backgrounds' / ('a' * 64 + '.png')
+    assert _display_image_name(str(hashed)) == '已保存的背景图片 (.png)'
+    assert _display_image_name('') == '未选择图片'
+
+
+def test_control_opacity_persists_and_generates_translucent_qss(qt, tmp_path):
+    from splitpaste.appearance_editor import AppearanceEditor
+    from splitpaste.styles import get_stylesheet
+
+    app = Appearance(control_opacity=0.45)
+    cfg = AppConfig(theme='custom', main_appearance=app)
+    path = tmp_path / 'settings.json'
+    save_config(cfg, path)
+    loaded = load_config(path)
+    assert loaded.main_appearance.control_opacity == pytest.approx(0.45)
+
+    qss = get_stylesheet('custom', app)
+    assert 'rgba(' in qss
+    assert ', 115)' in qss
+
+    editor = AppearanceEditor()
+    editor.set_appearance(app)
+    assert editor.control_opacity_slider.value() == 45
+    assert editor.control_opacity_label.text() == '45%'
+    editor.control_opacity_slider.setValue(70)
+    assert editor.appearance().control_opacity == pytest.approx(0.7)
+    editor.deleteLater()

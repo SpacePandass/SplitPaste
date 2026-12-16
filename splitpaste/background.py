@@ -1,6 +1,7 @@
 """Background-only image rendering and managed local image storage."""
 from functools import lru_cache
 import hashlib
+import math
 from pathlib import Path
 import shutil
 from tempfile import NamedTemporaryFile
@@ -10,6 +11,7 @@ from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPainterPath, 
 from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QStyle, QStyleOption, QWidget
 
 from splitpaste.appearance import Appearance
+from splitpaste.styles import palette
 
 
 @lru_cache(maxsize=2)
@@ -68,8 +70,28 @@ def render_background(appearance: Appearance, size: QSize) -> QImage:
     composition.drawImage(destination, source, crop)
     composition.end()
     if value.blur > 0:
+        pad = math.ceil(value.blur * 3) if value.fit_mode == 'cover' else 0
+        padded_size = QSize(size.width() + pad * 2, size.height() + pad * 2)
+        if pad > 0:
+            padded_image = QImage(padded_size, QImage.Format.Format_ARGB32_Premultiplied)
+            padded_image.fill(Qt.GlobalColor.transparent)
+            pad_painter = QPainter(padded_image)
+            # Extend edge pixels by drawing the image slightly inset and clamping borders.
+            pad_painter.drawImage(pad, pad, image)
+            pad_painter.drawImage(QRectF(0, pad, pad, size.height()), image, QRectF(0, 0, 1, size.height()))
+            pad_painter.drawImage(QRectF(pad + size.width(), pad, pad, size.height()), image, QRectF(size.width() - 1, 0, 1, size.height()))
+            pad_painter.drawImage(QRectF(pad, 0, size.width(), pad), image, QRectF(0, 0, size.width(), 1))
+            pad_painter.drawImage(QRectF(pad, pad + size.height(), size.width(), pad), image, QRectF(0, size.height() - 1, size.width(), 1))
+            pad_painter.drawImage(QRectF(0, 0, pad, pad), image, QRectF(0, 0, 1, 1))
+            pad_painter.drawImage(QRectF(pad + size.width(), 0, pad, pad), image, QRectF(size.width() - 1, 0, 1, 1))
+            pad_painter.drawImage(QRectF(0, pad + size.height(), pad, pad), image, QRectF(0, size.height() - 1, 1, 1))
+            pad_painter.drawImage(QRectF(pad + size.width(), pad + size.height(), pad, pad), image, QRectF(size.width() - 1, size.height() - 1, 1, 1))
+            pad_painter.end()
+            blur_source = padded_image
+        else:
+            blur_source = image
         scene = QGraphicsScene()
-        item = QGraphicsPixmapItem(QPixmap.fromImage(image))
+        item = QGraphicsPixmapItem(QPixmap.fromImage(blur_source))
         effect = QGraphicsBlurEffect()
         effect.setBlurRadius(value.blur)
         effect.setBlurHints(QGraphicsBlurEffect.BlurHint.QualityHint)
@@ -78,7 +100,8 @@ def render_background(appearance: Appearance, size: QSize) -> QImage:
         blurred = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
         blurred.fill(Qt.GlobalColor.transparent)
         painter = QPainter(blurred)
-        scene.render(painter, QRectF(blurred.rect()), QRectF(image.rect()))
+        source_rect = QRectF(pad, pad, size.width(), size.height())
+        scene.render(painter, QRectF(blurred.rect()), source_rect)
         painter.end()
         image = blurred
     painter = QPainter(result)
@@ -98,10 +121,14 @@ class BackgroundRenderer:
             modified = Path(appearance.image_path).stat().st_mtime_ns if appearance.image_path else 0
         except OSError:
             modified = 0
-        # Bound working image size even on a very large display.
-        size = rect.size().toSize().scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio)
-        if rect.width() <= 2048 and rect.height() <= 2048:
-            size = rect.size().toSize()
+        device = painter.device()
+        dpr = max(1.0, float(device.devicePixelRatioF())) if device is not None else 1.0
+        # Bound working image size even on a very large or high-DPI display.
+        target_w = max(1, round(rect.width() * dpr))
+        target_h = max(1, round(rect.height() * dpr))
+        size = QSize(target_w, target_h)
+        if target_w > 2048 or target_h > 2048:
+            size = size.scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio)
         key = (repr(appearance), size.width(), size.height(), modified)
         if key != self.key:
             self.image = render_background(appearance, size)
@@ -134,7 +161,7 @@ class BackgroundWidget(QWidget):
         else:
             rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
             self.renderer.paint(painter, rect, self.appearance, 13)
-            painter.setPen(QColor('#DDE1ED'))
+            painter.setPen(QColor(palette('custom', self.appearance)['edge']))
             painter.drawRoundedRect(rect, 13, 13)
 
 

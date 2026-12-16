@@ -30,6 +30,7 @@ class Appearance:
     crop_width: float = 1.0
     crop_height: float = 1.0
     opacity: float = 1.0
+    control_opacity: float = 1.0
     blur: float = 0.0
     font_color: str = '#20243a'
     fit_mode: str = 'cover'
@@ -62,6 +63,7 @@ class Appearance:
             crop_width=_number(self.crop_width, 1-x, .001, 1-x),
             crop_height=_number(self.crop_height, 1-y, .001, 1-y),
             opacity=_number(self.opacity, 1, 0, 1),
+            control_opacity=_number(self.control_opacity, 1, 0, 1),
             blur=_number(self.blur, 0, 0, 40),
             font_color=color.lower(),
             fit_mode=self.fit_mode if self.fit_mode in ('cover', 'contain') else 'cover',
