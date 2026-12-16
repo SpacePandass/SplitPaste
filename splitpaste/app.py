@@ -521,7 +521,7 @@ class SplitPasteWindow(QWidget):
             }
             self.next_btn.setIcon(glyph("paste", colors["ink"] if "action" in colors else colors["on"]))
             self.read_btn.setIcon(glyph("read", colors["muted"]))
-            self.setWindowOpacity(self._config.opacity)
+            self._edge.set_opacity(self._config.opacity)
             self.auto_btn.setChecked(self._config.auto_listen)
             self.pin_btn.setChecked(self._config.always_on_top)
             self.btn_comma.setChecked(self._config.split_comma)
@@ -783,7 +783,7 @@ class SplitPasteWindow(QWidget):
 
     def _set_edge(self, side: str, screen, anchor: int, normal: QPoint | None = None) -> None:
         self._stop_active_animation()
-        self.setWindowOpacity(self._config.opacity)
+        self._edge.set_opacity(self._config.opacity)
         before = self._edge.normal_position
         if normal is None:
             normal = before if before is not None else self.pos()

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from time import monotonic
 
-from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QRegion
 from PySide6.QtWidgets import QWidget
 
 from splitpaste import win_input
@@ -54,6 +54,12 @@ def left_button_held() -> bool:
     return bool(QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton)
 
 
+def _motion_enabled() -> bool:
+    if win_input.IS_WINDOWS and QGuiApplication.platformName() == "windows":
+        return win_input.client_animations_enabled()
+    return True
+
+
 class EdgeHandle(QWidget):
     detach = Signal()
 
@@ -82,6 +88,9 @@ class EdgeHandle(QWidget):
 
 
 class EdgeDock(QObject):
+    OPEN_MS = 190
+    CLOSE_MS = 165
+
     def __init__(self, panel: QWidget) -> None:
         super().__init__(panel)
         self.panel = panel
@@ -92,6 +101,7 @@ class EdgeDock(QObject):
         self._screen = None
         self._top = self._anchor = 0
         self._panel_pos = QPoint()
+        self._area = QRect()
         self.collapsed = False
         self._paused = False
         self._armed = False
@@ -99,32 +109,46 @@ class EdgeDock(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(45)
         self._timer.timeout.connect(self._poll)
+        self._opacity = 1.0
+        self._motion: str | None = None
+        self._forced_close = False
+        self._from_pos = QPoint()
+        self._from_opacity = 1.0
+        self._animation = QVariantAnimation(self)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.valueChanged.connect(self._animate_frame)
+        self._animation.finished.connect(self._finish_motion)
 
     @property
     def active(self) -> bool:
         return self.side is not None
 
     def dock(self, side: str, screen, anchor: int, normal_position: QPoint) -> None:
+        self._cancel_motion()
         self.side = side
         self.normal_position = QPoint(normal_position)
         self._screen = screen
         self._top = self.panel.y()
         self._anchor = anchor
-        self._deadline = None
-        self.collapsed = True
+        self.collapsed = True  # Compute the destination without moving the visible panel.
         self._layout()
         self.panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self._collapse(QCursor.pos())
+        self._start_motion("closing", forced=True)
         self._timer.start()
 
     def clear(self) -> QPoint | None:
         normal = self.normal_position
         self._timer.stop()
+        if self._motion is not None and self.panel.isVisible():
+            self.panel.move(self._panel_pos)
+        self._cancel_motion()
         self.handle.hide()
+        self.panel.clearMask()
+        self.panel.setWindowOpacity(self._opacity)
         self.side = None
         self.normal_position = None
         self._screen = None
-        self._deadline = None
         self.collapsed = False
         self._paused = False
         return normal
@@ -132,13 +156,24 @@ class EdgeDock(QObject):
     def pause(self, paused: bool) -> None:
         self._paused = paused
         self._deadline = None
-        if self.active and self.collapsed:
+        if not self.active:
+            return
+        if paused and self._motion is not None:
+            # A partially visible window must stay fully available behind Settings.
+            self._cancel_motion()
+            self._settle_open()
+        if self.collapsed:
             if paused:
                 self.handle.hide()
             else:
                 self._layout()
                 self._armed = not self.handle.geometry().contains(QCursor.pos())
                 self.handle.show()
+
+    def set_opacity(self, opacity: float) -> None:
+        self._opacity = opacity
+        if self._motion is None:
+            self.panel.setWindowOpacity(opacity)
 
     def set_color(self, value: str) -> None:
         self.handle.color = QColor(value)
@@ -148,27 +183,114 @@ class EdgeDock(QObject):
     def _layout(self) -> None:
         if self._screen not in QGuiApplication.screens():
             self._screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        if self._screen is not None:
-            self._panel_pos, marker = dock_geometry(
-                self._screen.availableGeometry(), self.panel.size(), self.side, self._top, self._anchor,
-            )
-            if self.handle.geometry() != marker:
-                self.handle.setGeometry(marker)
-            if not self.collapsed and self.panel.isVisible() and self.panel.pos() != self._panel_pos:
+        if self._screen is None:
+            return
+        old_area = self._area
+        self._area = self._screen.availableGeometry()
+        self._panel_pos, marker = dock_geometry(
+            self._area, self.panel.size(), self.side, self._top, self._anchor,
+        )
+        if self.handle.geometry() != marker:
+            self.handle.setGeometry(marker)
+        if self._motion is not None and old_area != self._area:
+            self._finish_motion()  # Never continue a slide across changed display geometry.
+        elif self._motion is None and not self.collapsed and self.panel.isVisible():
+            if self.panel.pos() != self._panel_pos:
                 self.panel.move(self._panel_pos)
 
-    def _collapse(self, pointer: QPoint) -> None:
+    def _cancel_motion(self) -> None:
+        self._animation.stop()
+        self._motion = None
+        self._forced_close = False
+        self._deadline = None
+
+    def _settle_closed(self, pointer: QPoint) -> None:
         self.collapsed = True
         self.panel.hide()
+        self.panel.clearMask()
+        self.panel.setWindowOpacity(self._opacity)
         self._armed = not self.handle.geometry().contains(pointer)
         if not self._paused:
             self.handle.show()
 
-    def _reveal(self) -> None:
+    def _settle_open(self) -> None:
         self.collapsed = False
         self.panel.move(self._panel_pos)
+        self.panel.clearMask()
+        self.panel.setWindowOpacity(self._opacity)
         self.panel.show()  # Main window reapplies no-activation flags in showEvent.
         self.handle.hide()
+
+    def _slide_end(self) -> QPoint:
+        # A short, clipped travel avoids jumping DPI when a neighboring screen touches this one.
+        distance = min(54, max(1, self.panel.width() // 4))
+        return self._panel_pos + QPoint(-distance if self.side == "left" else distance, 0)
+
+    def _apply_frame(self, position: QPoint, opacity: float) -> None:
+        frame = QRect(position, self.panel.size())
+        visible = frame.intersected(self._area)
+        if visible.isEmpty():
+            opacity = 0.0
+        elif visible != frame:
+            self.panel.setMask(QRegion(visible.translated(-position)))
+        self.panel.move(position)
+        if visible == frame and not self.panel.mask().isEmpty():
+            self.panel.clearMask()
+        self.panel.setWindowOpacity(opacity)
+
+    def _animate_frame(self, progress: float) -> None:
+        if self._motion is None:
+            return
+        opening = self._motion == "opening"
+        end = self._panel_pos if opening else self._slide_end()
+        opacity = self._opacity if opening else 0.0
+        position = self._from_pos + (end - self._from_pos) * progress
+        self._apply_frame(position, self._from_opacity + (opacity - self._from_opacity) * progress)
+        if opening and progress >= 0.16 and self.handle.isVisible():
+            self.handle.hide()
+
+    def _finish_motion(self) -> None:
+        if self._motion is None:
+            return
+        opening = self._motion == "opening"
+        self._cancel_motion()
+        if opening:
+            self._settle_open()
+        else:
+            self._settle_closed(QCursor.pos())
+
+    def _start_motion(self, direction: str, *, forced: bool = False) -> None:
+        reversing = self._motion is not None
+        visible = self.panel.isVisible()
+        self._cancel_motion()
+        opening = direction == "opening"
+        if not _motion_enabled() or (not opening and not visible):
+            if opening:
+                self._settle_open()
+            else:
+                self._settle_closed(QCursor.pos())
+            return
+        self._from_pos = self.panel.pos() if visible else self._slide_end()
+        self._from_opacity = self.panel.windowOpacity() if visible else 0.0
+        duration = self.OPEN_MS if opening else self.CLOSE_MS
+        if reversing:
+            rest = self._panel_pos if opening else self._slide_end()
+            travel = (rest - self._from_pos).manhattanLength()
+            duration = max(70, min(duration, round(duration * travel / 54)))
+        elif forced:
+            duration = min(220, duration + (self._from_pos - self._slide_end()).manhattanLength() // 6)
+        self._animation.setDuration(duration)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic if opening else QEasingCurve.Type.InCubic)
+        self._motion = direction
+        self._forced_close = forced
+        self.collapsed = False
+        self._animate_frame(0.0)
+        if not visible:
+            self.panel.show()
+        self._animation.start()
+
+    def _reveal(self) -> None:
+        self._start_motion("opening")
 
     def _poll(self) -> None:
         if not self.active or self._paused:
@@ -176,11 +298,16 @@ class EdgeDock(QObject):
         self._layout()
         pointer = QCursor.pos()
         on_handle = self.handle.geometry().contains(pointer)
+        in_panel = self._area.contains(pointer) and self.panel.frameGeometry().contains(pointer)
+        held = left_button_held()
+        if self._motion is not None:
+            if self._motion == "closing" and not self._forced_close and not held and (on_handle or in_panel):
+                self._reveal()  # Resume from the current position and opacity.
+            return
         if self.collapsed and not on_handle:
             self._armed = True
-        ready = (self._armed and on_handle if self.collapsed
-                 else not (self.panel.frameGeometry().contains(pointer) or on_handle))
-        if not ready or left_button_held():
+        ready = self._armed and on_handle if self.collapsed else not (in_panel or on_handle)
+        if not ready or held:
             self._deadline = None
             return
         now = monotonic()
@@ -191,4 +318,4 @@ class EdgeDock(QObject):
             if self.collapsed:
                 self._reveal()
             else:
-                self._collapse(pointer)
+                self._start_motion("closing")

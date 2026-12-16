@@ -360,6 +360,7 @@ def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt,
     monkeypatch.setattr(edge_dock, "monotonic", lambda: timer[0])
     monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: pointer[0]))
     monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
     window._config.always_on_top = False
     window.move(140, 120)
     window.show()
@@ -367,6 +368,7 @@ def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt,
     dock = window._edge
     dock._timer.stop()
     assert dock.side == side and dock.collapsed and dock.handle.isVisible() and not window.isVisible()
+    assert dock._motion is None
     area = window.screen().availableGeometry()
     marker = dock.handle.geometry()
     assert (marker.left() if side == "left" else marker.right()) == (area.left() if side == "left" else area.right())
@@ -400,7 +402,9 @@ def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt,
 def test_drag_docks_when_pointer_hits_outer_edge_not_when_panel_touches(window, qt, monkeypatch):
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
+    from splitpaste import edge_dock
 
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
     monkeypatch.setattr(app, "apply_no_activate_style", Mock())
     window.show()
     area = window.screen().geometry()
@@ -434,7 +438,9 @@ def test_drag_docks_when_pointer_hits_outer_edge_not_when_panel_touches(window, 
 @pytest.mark.parametrize("pinned", [False, True])
 def test_settings_remains_non_topmost_and_pauses_edge_auto_hide(window, qt, monkeypatch, pinned):
     from PySide6.QtCore import QTimer, Qt
+    from splitpaste import edge_dock
 
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
     native = Mock()
     monkeypatch.setattr(app, "apply_no_activate_style", native)
     window._config.always_on_top = pinned
@@ -458,6 +464,87 @@ def test_settings_remains_non_topmost_and_pauses_edge_auto_hide(window, qt, monk
     assert observed == [(True, True, False, False, True), True]
     assert native.call_args.kwargs == {"always_on_top": pinned, "no_activate": True}
     assert not window._edge._paused
+    window._leave_edge()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_animated_edge_clips_to_screen_and_reverses_on_reentry(window, qt, monkeypatch, side):
+    from PySide6.QtCore import QPoint
+    from splitpaste import edge_dock
+
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    tick = [0.0]
+    pointer = [QPoint(-10000, -10000)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: pointer[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: True)
+    window._config.always_on_top = False
+    window.move(140, 120)
+    window.show()
+    window._dock_buttons[side].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert window.isVisible() and dock._motion == "closing" and not dock.handle.isVisible()
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert dock.collapsed and not window.isVisible() and dock.handle.isVisible()
+
+    pointer[0] = dock.handle.geometry().center()
+    dock._poll()
+    tick[0] = 0.12
+    dock._poll()
+    assert dock._motion == "opening" and window.isVisible()
+    assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
+    dock._animation.setCurrentTime(25)
+    assert 0 < window.windowOpacity() < dock._opacity
+    clipped = window.mask().boundingRect()
+    assert not clipped.isEmpty() and clipped.width() < window.width()
+    assert dock._area.contains(clipped.translated(window.pos()))
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert dock._motion is None and window.mask().isEmpty() and not dock.handle.isVisible()
+
+    pointer[0] = QPoint(-10000, -10000)
+    tick[0] = 1.0
+    dock._poll()
+    tick[0] = 1.35
+    dock._poll()
+    assert dock._motion == "closing" and window.isVisible()
+    dock._animation.setCurrentTime(110)
+    current_pos, current_opacity = window.pos(), window.windowOpacity()
+    pointer[0] = dock.handle.geometry().center()
+    dock._poll()
+    assert dock._motion == "opening" and window.isVisible()
+    assert window.pos() == current_pos and abs(window.windowOpacity() - current_opacity) < 0.01
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert not dock.collapsed and window.mask().isEmpty() and not dock.handle.isVisible()
+    window._leave_edge()
+
+
+def test_settings_pauses_in_flight_edge_animation(window, qt, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from splitpaste import edge_dock
+
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: True)
+    window.show()
+    window._dock_buttons["right"].click()
+    dock = window._edge
+    dock._timer.stop()
+    dock._animation.setCurrentTime(dock._animation.duration())
+    dock._reveal()
+    dock._animation.setCurrentTime(45)
+    assert dock._motion == "opening"
+    observed = []
+
+    def inspect():
+        observed.append((dock._paused, dock._motion, window.isVisible(), window.mask().isEmpty()))
+        window._settings_dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    window.settings_btn.click()
+    assert observed == [(True, None, True, True)]
+    assert not dock._paused and window.isVisible()
     window._leave_edge()
 
 

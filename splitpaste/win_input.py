@@ -194,6 +194,8 @@ if IS_WINDOWS:
         _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
                     ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
     user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     user32.GetCursorPos.restype = wintypes.BOOL
     user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
@@ -251,6 +253,15 @@ def cursor_outer_screen_edge() -> str | None:
         ):
             return side
     return None
+
+
+def client_animations_enabled() -> bool:
+    """Read Windows' setting without changing it."""
+    if not IS_WINDOWS:
+        return True
+    enabled = wintypes.BOOL(True)
+    ok = user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)  # SPI_GETCLIENTAREAANIMATION
+    return not ok or bool(enabled.value)
 
 
 def left_mouse_held() -> bool:
