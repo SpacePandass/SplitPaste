@@ -345,7 +345,13 @@ def test_edge_geometry_and_internal_monitor_join():
     assert outer_edge_at(QPoint(900, 300), right, [left, right]) is None
     pos, strip = dock_geometry(left, QSize(350, 460), "right", -10, 1000)
     assert pos == QPoint(-350, 0) and strip.width() == 9 and strip.right() == -1
+    assert strip.height() == 116 and strip.bottom() == 459
     assert QRect(pos, QSize(350, 460)).contains(strip)
+    # A short work area still contains the whole shadow on either side.
+    short = QRect(-30, -40, 8, 80)
+    for side in ("left", "right"):
+        pos, strip = dock_geometry(short, QSize(350, 460), side, 200, -100)
+        assert pos == short.topLeft() and strip == short
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -372,26 +378,43 @@ def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt,
     area = window.screen().availableGeometry()
     marker = dock.handle.geometry()
     assert (marker.left() if side == "left" else marker.right()) == (area.left() if side == "left" else area.right())
-    assert marker.width() == 9 and marker.height() <= 76
+    assert marker.width() == 9 and marker.height() == 116
     assert dock.handle.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
-    pointer[0] = marker.center()
+    # The added length is active, but a fleeting pass does not open it.
+    outside = QPoint(-2000, -2000)
+    pointer[0] = QPoint(marker.center().x(), marker.bottom())
+    dock._poll()
+    timer[0] = 0.029
     dock._poll()
     assert dock.collapsed
-    timer[0] = 0.12
+    pointer[0] = outside
+    dock._poll()
+    pointer[0] = QPoint(marker.center().x(), marker.top())
+    timer[0] = 0.100
+    dock._poll()
+    timer[0] = 0.129
+    dock._poll()
+    assert dock.collapsed
+    timer[0] = 0.131
     dock._poll()
     assert window.isVisible() and not dock.collapsed and not dock.handle.isVisible()
     assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
+    pointer[0] = outside
+    timer[0] = 0.400
+    dock._poll()
+    timer[0] = 0.559
+    dock._poll()
+    assert window.isVisible()
     pointer[0] = window.frameGeometry().center()
-    timer[0] = 0.4
+    dock._poll()
+    pointer[0] = outside
+    timer[0] = 0.600
+    dock._poll()
+    timer[0] = 0.759
     dock._poll()
     assert window.isVisible()
-    pointer[0] = QPoint(-2000, -2000)
-    dock._poll()
-    timer[0] = 0.6
-    dock._poll()
-    assert window.isVisible()
-    timer[0] = 0.8
+    timer[0] = 0.761
     dock._poll()
     assert not window.isVisible() and dock.handle.isVisible()
 
@@ -495,6 +518,7 @@ def test_animated_edge_clips_to_screen_and_reverses_on_reentry(window, qt, monke
     tick[0] = 0.12
     dock._poll()
     assert dock._motion == "opening" and window.isVisible()
+    assert dock._animation.duration() == 115
     assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
     dock._animation.setCurrentTime(25)
     assert 0 < window.windowOpacity() < dock._opacity
@@ -510,11 +534,13 @@ def test_animated_edge_clips_to_screen_and_reverses_on_reentry(window, qt, monke
     tick[0] = 1.35
     dock._poll()
     assert dock._motion == "closing" and window.isVisible()
-    dock._animation.setCurrentTime(110)
+    assert dock._animation.duration() == 105
+    dock._animation.setCurrentTime(80)
     current_pos, current_opacity = window.pos(), window.windowOpacity()
     pointer[0] = dock.handle.geometry().center()
     dock._poll()
     assert dock._motion == "opening" and window.isVisible()
+    assert 45 <= dock._animation.duration() < 115
     assert window.pos() == current_pos and abs(window.windowOpacity() - current_opacity) < 0.01
     dock._animation.setCurrentTime(dock._animation.duration())
     assert not dock.collapsed and window.mask().isEmpty() and not dock.handle.isVisible()

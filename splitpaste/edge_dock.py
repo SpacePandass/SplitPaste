@@ -30,7 +30,7 @@ def dock_geometry(area: QRect, size: QSize, side: str, top: int, anchor: int) ->
     height = min(size.height(), area.height())
     y = max(area.top(), min(top, area.bottom() - height + 1))
     x = area.left() if side == "left" else area.right() - width + 1
-    marker_width, marker_height = min(9, width), min(76, height)
+    marker_width, marker_height = min(9, width), min(116, height)
     marker_x = area.left() if side == "left" else area.right() - marker_width + 1
     marker_y = max(y, min(anchor - marker_height // 2, y + height - marker_height))
     return QPoint(x, y), QRect(marker_x, marker_y, marker_width, marker_height)
@@ -88,8 +88,10 @@ class EdgeHandle(QWidget):
 
 
 class EdgeDock(QObject):
-    OPEN_MS = 190
-    CLOSE_MS = 165
+    OPEN_MS = 115
+    CLOSE_MS = 105
+    HOVER_DELAY = 0.030
+    LEAVE_DELAY = 0.160
 
     def __init__(self, panel: QWidget) -> None:
         super().__init__(panel)
@@ -107,7 +109,7 @@ class EdgeDock(QObject):
         self._armed = False
         self._deadline: float | None = None
         self._timer = QTimer(self)
-        self._timer.setInterval(45)
+        self._timer.setInterval(30)
         self._timer.timeout.connect(self._poll)
         self._opacity = 1.0
         self._motion: str | None = None
@@ -276,9 +278,9 @@ class EdgeDock(QObject):
         if reversing:
             rest = self._panel_pos if opening else self._slide_end()
             travel = (rest - self._from_pos).manhattanLength()
-            duration = max(70, min(duration, round(duration * travel / 54)))
+            duration = max(45, min(duration, round(duration * travel / 54)))
         elif forced:
-            duration = min(220, duration + (self._from_pos - self._slide_end()).manhattanLength() // 6)
+            duration = min(155, duration + (self._from_pos - self._slide_end()).manhattanLength() // 6)
         self._animation.setDuration(duration)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic if opening else QEasingCurve.Type.InCubic)
         self._motion = direction
@@ -312,7 +314,7 @@ class EdgeDock(QObject):
             return
         now = monotonic()
         if self._deadline is None:
-            self._deadline = now + (0.09 if self.collapsed else 0.30)
+            self._deadline = now + (self.HOVER_DELAY if self.collapsed else self.LEAVE_DELAY)
         elif now >= self._deadline:
             self._deadline = None
             if self.collapsed:
