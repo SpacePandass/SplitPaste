@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from splitpaste import __version__
 from splitpaste.config import AppConfig
 from splitpaste.appearance import Appearance, CUSTOM_PRESET_PREFIX, CustomThemePreset
 from splitpaste.appearance_editor import AppearanceEditor, AppearancePreview
@@ -583,6 +584,9 @@ class SettingsDialog(QDialog):
         log_hint = QLabel("注：程序仅记录 error 级别错误日志，常规操作不落盘。")
         log_hint.setWordWrap(True)
         form_system.addRow("", log_hint)
+
+        self.version_label = QLabel(f"V{__version__}")
+        form_system.addRow("当前版本：", self.version_label)
 
         self.tabs.addTab(self._wrap_tab_scroll(tab_system), "系统设置")
 
