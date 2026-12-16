@@ -25,6 +25,9 @@ SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 
+# Only for reading the physical pointer's outer monitor edge.
+MONITOR_DEFAULTTONULL = 0
+
 # Window messages
 WM_MOUSEACTIVATE = 0x0021
 MA_NOACTIVATE = 3
@@ -187,6 +190,17 @@ if IS_WINDOWS:
     ]
     user32.SetWindowPos.restype = wintypes.BOOL
 
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = wintypes.HANDLE
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -217,7 +231,33 @@ def set_app_user_model_id(app_id: str = "SplitPaste.App") -> None:
         pass
 
 
-def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
+def cursor_outer_screen_edge() -> str | None:
+    """Return a physical desktop left/right boundary, not an internal monitor join."""
+    if not IS_WINDOWS:
+        return None
+    point = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    monitor = user32.MonitorFromPoint(point, MONITOR_DEFAULTTONULL)
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    bounds = info.rcMonitor
+    for side, edge, outside in (("left", bounds.left, bounds.left - 1),
+                                ("right", bounds.right - 1, bounds.right)):
+        if abs(point.x - edge) <= 1 and not user32.MonitorFromPoint(
+            wintypes.POINT(outside, point.y), MONITOR_DEFAULTTONULL,
+        ):
+            return side
+    return None
+
+
+def left_mouse_held() -> bool:
+    return bool(IS_WINDOWS and user32.GetAsyncKeyState(0x01) & 0x8000)
+
+
+def apply_no_activate_style(hwnd: int, always_on_top: bool = True, *, no_activate: bool | None = None) -> None:
     """Allow taskbar activation when unpinned. Mouse clicks use WM_MOUSEACTIVATE."""
     if not IS_WINDOWS or not hwnd:
         return
@@ -228,10 +268,13 @@ def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
     ex_style = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
     ex_style &= ~WS_EX_TOOLWINDOW
     ex_style |= WS_EX_APPWINDOW
+    ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
     if always_on_top:
-        ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE
-    else:
-        ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
+        ex_style |= WS_EX_TOPMOST
+    if no_activate is None:
+        no_activate = always_on_top
+    if no_activate:
+        ex_style |= WS_EX_NOACTIVATE
 
     _SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style)
     insert_after = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST

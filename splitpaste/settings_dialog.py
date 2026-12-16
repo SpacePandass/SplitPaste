@@ -110,7 +110,6 @@ class SettingsDialog(QDialog):
 
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setMinimumWidth(500)
         self.resize(560, 620)
 
@@ -712,7 +711,6 @@ class SettingsDialog(QDialog):
         dialog = QDialog(self)
         dialog.setObjectName("SettingsDialog")
         dialog.setWindowTitle("图片识别资源包下载失败")
-        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         dialog.resize(520, 340)
 
         layout = QVBoxLayout(dialog)

@@ -331,6 +331,136 @@ def test_settings_dialog_released_on_close(window, qt):
         assert not isValid(dialogs[-1])
 
 
+def test_edge_geometry_and_internal_monitor_join():
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from splitpaste.edge_dock import dock_geometry, outer_edge_at
+
+    left = QRect(-1280, 0, 1280, 900)
+    right = QRect(0, 140, 1000, 800)
+    assert outer_edge_at(QPoint(-1, 300), left, [left, right]) is None
+    assert outer_edge_at(QPoint(0, 300), right, [left, right]) is None
+    assert outer_edge_at(QPoint(-1, 40), left, [left, right]) == "right"
+    assert outer_edge_at(QPoint(-1280, 300), left, [left, right]) == "left"
+    assert outer_edge_at(QPoint(998, 300), right, [left, right]) == "right"
+    assert outer_edge_at(QPoint(900, 300), right, [left, right]) is None
+    pos, strip = dock_geometry(left, QSize(350, 460), "right", -10, 1000)
+    assert pos == QPoint(-350, 0) and strip.width() == 9 and strip.right() == -1
+    assert QRect(pos, QSize(350, 460)).contains(strip)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt, monkeypatch, side):
+    from PySide6.QtCore import QPoint, Qt
+    from splitpaste import edge_dock
+
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    timer = [0.0]
+    pointer = [QPoint(-2000, -2000)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: timer[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: pointer[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    window._config.always_on_top = False
+    window.move(140, 120)
+    window.show()
+    window._dock_buttons[side].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert dock.side == side and dock.collapsed and dock.handle.isVisible() and not window.isVisible()
+    area = window.screen().availableGeometry()
+    marker = dock.handle.geometry()
+    assert (marker.left() if side == "left" else marker.right()) == (area.left() if side == "left" else area.right())
+    assert marker.width() == 9 and marker.height() <= 76
+    assert dock.handle.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+    pointer[0] = marker.center()
+    dock._poll()
+    assert dock.collapsed
+    timer[0] = 0.12
+    dock._poll()
+    assert window.isVisible() and not dock.collapsed and not dock.handle.isVisible()
+    assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
+    pointer[0] = window.frameGeometry().center()
+    timer[0] = 0.4
+    dock._poll()
+    assert window.isVisible()
+    pointer[0] = QPoint(-2000, -2000)
+    dock._poll()
+    timer[0] = 0.6
+    dock._poll()
+    assert window.isVisible()
+    timer[0] = 0.8
+    dock._poll()
+    assert not window.isVisible() and dock.handle.isVisible()
+
+    dock.handle.detach.emit()
+    assert not dock.active and not dock.handle.isVisible() and window.isVisible()
+
+
+def test_drag_docks_when_pointer_hits_outer_edge_not_when_panel_touches(window, qt, monkeypatch):
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    window.show()
+    area = window.screen().geometry()
+    window.move(area.left() + 130, area.top() + 60)
+    left = Qt.MouseButton.LeftButton
+    none = Qt.MouseButton.NoButton
+    mods = Qt.KeyboardModifier.NoModifier
+    local = QPointF(30, 12)
+
+    def event(kind, global_pos, button, buttons):
+        return QMouseEvent(kind, local, QPointF(global_pos), button, buttons, mods)
+
+    start = window.pos() + QPoint(30, 12)
+    window.mousePressEvent(event(QEvent.Type.MouseButtonPress, start, left, left))
+    panel_only = QPoint(area.left() + 30, start.y())
+    window.mouseMoveEvent(event(QEvent.Type.MouseMove, panel_only, none, left))
+    assert window.x() == area.left() and not window._drag_dock_timer.isActive()
+    window.mouseReleaseEvent(event(QEvent.Type.MouseButtonRelease, panel_only, left, none))
+    assert not window._edge.active
+
+    start = window.pos() + QPoint(30, 12)
+    window.mousePressEvent(event(QEvent.Type.MouseButtonPress, start, left, left))
+    edge = QPoint(area.left(), start.y())
+    window.mouseMoveEvent(event(QEvent.Type.MouseMove, edge, none, left))
+    assert window._drag_dock_timer.isActive()
+    window.mouseReleaseEvent(event(QEvent.Type.MouseButtonRelease, edge, left, none))
+    assert window._edge.side == "left" and window._edge.collapsed and not window.isVisible()
+    window._leave_edge(reveal=True)
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_settings_remains_non_topmost_and_pauses_edge_auto_hide(window, qt, monkeypatch, pinned):
+    from PySide6.QtCore import QTimer, Qt
+
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    window._config.always_on_top = pinned
+    window.show()
+    window._dock_buttons["right"].click()
+    window._edge._timer.stop()
+    window._edge._reveal()
+    observed = []
+
+    def inspect():
+        dialog = window._settings_dialog
+        observed.append((dialog.isVisible(), dialog.parent() is None,
+                         bool(dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint),
+                         native.call_args.kwargs["always_on_top"], window._edge._paused))
+        window._edge._poll()
+        observed.append(window.isVisible())
+        dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    window.settings_btn.click()
+    assert observed == [(True, True, False, False, True), True]
+    assert native.call_args.kwargs == {"always_on_top": pinned, "no_activate": True}
+    assert not window._edge._paused
+    window._leave_edge()
+
+
 def test_theme_switch_keeps_card_state_and_icons(window, qt):
     entry = window.add_clipboard_text("Alpha,Beta,Gamma")
     window._toggle_item_pasted(entry.entry_id, 0)

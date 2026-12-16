@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QIcon, QPixmap
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 from splitpaste.config import AppConfig, load_config, save_config
+from splitpaste.edge_dock import EdgeDock, drag_target, left_button_held
 from splitpaste.storage import get_app_data_dir, legacy_history_marker, migrate_legacy_data, read_legacy_history, write_json
 from splitpaste.ocr_pack import trust_available
 from splitpaste.themes import reload_themes
@@ -171,6 +172,12 @@ class SplitPasteWindow(QWidget):
         self._batch_start = 0
 
         self._drag_offset: QPoint | None = None
+        self._drag_origin: QPoint | None = None
+        self._drag_edge = None
+        self._drag_dock_timer = QTimer(self)
+        self._drag_dock_timer.setSingleShot(True)
+        self._drag_dock_timer.setInterval(135)
+        self._drag_dock_timer.timeout.connect(self._finish_drag_dock)
         self._queue = PasteQueue(self)
         self._queue.completed.connect(self._paste_completed)
         self._queue.stopped.connect(self._paste_stopped)
@@ -188,6 +195,8 @@ class SplitPasteWindow(QWidget):
         self._ocr_pool = QThreadPool(self)
         self._ocr_pool.setMaxThreadCount(1)
 
+        self._edge = EdgeDock(self)
+        self._edge.handle.detach.connect(lambda: self._leave_edge(reveal=True))
         self._setup_window_flags()
         self._build_ui()
         self._apply_config_to_ui()
@@ -209,7 +218,7 @@ class SplitPasteWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, self._config.always_on_top)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.resize(self._config.window_width, self._config.window_height)
-        self.setMinimumSize(304, 320)
+        self.setMinimumSize(350, 320)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -272,6 +281,17 @@ class SplitPasteWindow(QWidget):
         self.settings_btn.clicked.connect(self.open_settings)
         header_layout.addWidget(self.settings_btn)
 
+        self._dock_buttons = {}
+        for side, label in (("left", "左"), ("right", "右")):
+            button = QPushButton(self.header_bar)
+            button.setObjectName("HeaderIconBtn")
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setToolTip(f"{label}侧贴边隐藏；再次点击解除")
+            button.clicked.connect(lambda _checked, value=side: self._toggle_edge(value))
+            self._dock_buttons[side] = button
+            header_layout.addWidget(button)
+
         hide_btn = QPushButton("—", self.header_bar)
         hide_btn.setObjectName("HeaderIconBtn")
         hide_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -288,6 +308,7 @@ class SplitPasteWindow(QWidget):
 
         self._toolbar = {
             "listen": self.auto_btn, "pin": self.pin_btn, "settings": self.settings_btn,
+            "dock-left": self._dock_buttons["left"], "dock-right": self._dock_buttons["right"],
             "minimize": hide_btn, "close": self.close_btn,
         }
         self.auto_btn.setProperty("listen", True)
@@ -487,9 +508,9 @@ class SplitPasteWindow(QWidget):
         """Synchronize UI widgets and window styling with self._config."""
         self._syncing_ui = True
         try:
-            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, self._config.always_on_top)
             self.setStyleSheet(get_stylesheet(self._config.theme))
             colors = palette(self._config.theme)
+            self._edge.set_color(colors["muted"])
             for name, button in self._toolbar.items():
                 button.setIcon(glyph(name, colors["muted"], colors["done" if name == "listen" else "active"]))
             self._card_icons = {
@@ -531,14 +552,14 @@ class SplitPasteWindow(QWidget):
         finally:
             self._syncing_ui = False
 
-        if self.isVisible():
-            apply_no_activate_style(int(self.winId()), always_on_top=self._config.always_on_top)
+        self._apply_window_style()
 
     def _save_current_config(self) -> None:
         if not self._persist_config:
             return
         if self._config.remember_position:
-            pos = self.pos()
+            normal = self._edge.normal_position
+            pos = normal if normal is not None else self.pos()
             self._config.window_x = pos.x()
             self._config.window_y = pos.y()
             self._config.window_width = self.width()
@@ -617,53 +638,72 @@ class SplitPasteWindow(QWidget):
             dialog.tabs.setCurrentIndex(1)
             dialog.custom_delim_edit.setFocus()
         self._settings_dialog = dialog
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            previous = self.current_split_options()
-            old_config = self._config
-            candidate = dialog.result_config()
-            if self._hotkey_settings(candidate) != self._hotkey_settings(old_config):
-                failed = self._register_hotkeys_for(candidate)
-                if failed:
-                    unrecovered = self._register_hotkeys_for(old_config)
-                    candidate = replace(
-                        candidate,
-                        enable_hotkeys=old_config.enable_hotkeys,
-                        hotkey_paste_next=old_config.hotkey_paste_next,
-                        hotkey_split_clip=old_config.hotkey_split_clip,
-                    )
-                    self._hotkey_error = "新热键不可用，已保留原配置：" + "、".join(failed)
-                    if unrecovered:
-                        self._hotkey_error += "；当前未能恢复：" + "、".join(unrecovered)
-                else:
-                    self._hotkey_error = ""
-            self._config = candidate
-            if self._persist_config and candidate.import_system_history:
-                # Only an explicit opt-in after clearing may lift the restart guard.
-                try:
-                    (get_app_data_dir() / "history-cleared.json").unlink(missing_ok=True)
-                    self._storage_errors.discard("Win+V 导入开关")
-                except OSError:
-                    self._storage_errors.add("Win+V 导入开关")
-            if previous != self.current_split_options():
-                self._history.reset_pasted()
-                self._batch_start = 0
-                self._next_target = None
-            if not self._config.persist_history:
-                self._storage_errors.discard("历史")
-            self._apply_config_to_ui()
-            self._save_current_config()
-            self._save_history_if_enabled()
-            self._rebuild_history_view()
-            self._set_status("设置已应用" if "设置" in self._storage_errors else "设置已保存并应用")
-        self._settings_dialog = None
-        dialog.deleteLater()
+        # An independent, ordinary dialog must not inherit the panel's topmost HWND.
+        screen = self.screen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            dialog.move(max(area.left(), area.center().x() - dialog.width() // 2),
+                        max(area.top(), area.center().y() - dialog.height() // 2))
+        self._edge.pause(True)
+        self._apply_window_style()  # Temporarily demote only our panel to expose Settings.
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                previous = self.current_split_options()
+                old_config = self._config
+                candidate = dialog.result_config()
+                if self._hotkey_settings(candidate) != self._hotkey_settings(old_config):
+                    failed = self._register_hotkeys_for(candidate)
+                    if failed:
+                        unrecovered = self._register_hotkeys_for(old_config)
+                        candidate = replace(
+                            candidate,
+                            enable_hotkeys=old_config.enable_hotkeys,
+                            hotkey_paste_next=old_config.hotkey_paste_next,
+                            hotkey_split_clip=old_config.hotkey_split_clip,
+                        )
+                        self._hotkey_error = "新热键不可用，已保留原配置：" + "、".join(failed)
+                        if unrecovered:
+                            self._hotkey_error += "；当前未能恢复：" + "、".join(unrecovered)
+                    else:
+                        self._hotkey_error = ""
+                self._config = candidate
+                if self._persist_config and candidate.import_system_history:
+                    # Only an explicit opt-in after clearing may lift the restart guard.
+                    try:
+                        (get_app_data_dir() / "history-cleared.json").unlink(missing_ok=True)
+                        self._storage_errors.discard("Win+V 导入开关")
+                    except OSError:
+                        self._storage_errors.add("Win+V 导入开关")
+                if previous != self.current_split_options():
+                    self._history.reset_pasted()
+                    self._batch_start = 0
+                    self._next_target = None
+                if not self._config.persist_history:
+                    self._storage_errors.discard("历史")
+                self._apply_config_to_ui()
+                self._save_current_config()
+                self._save_history_if_enabled()
+                self._rebuild_history_view()
+                self._set_status("设置已应用" if "设置" in self._storage_errors else "设置已保存并应用")
+        finally:
+            self._settings_dialog = None
+            dialog.deleteLater()
+            self._apply_window_style()
+            self._edge.pause(False)
 
     # --- Win32 non-activating window & global hotkey hooks ---
 
+    def _apply_window_style(self, *, force=False) -> None:
+        pinned = self._config.always_on_top
+        no_activate = pinned or self._edge.active
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, no_activate)
+        if force or self.isVisible():
+            apply_no_activate_style(int(self.winId()), always_on_top=pinned and self._settings_dialog is None,
+                                    no_activate=no_activate)
+
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
-        hwnd = int(self.winId())
-        apply_no_activate_style(hwnd, always_on_top=self._config.always_on_top)
+        self._apply_window_style()
         self._apply_hotkeys()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
@@ -723,11 +763,71 @@ class SplitPasteWindow(QWidget):
                     return True, 0
         return super().nativeEvent(eventType, message)
 
-    # --- Window dragging via header bar ---
+    # --- Edge docking and dragging ---
+    def _sync_dock_buttons(self) -> None:
+        for side, button in self._dock_buttons.items():
+            button.setChecked(side == self._edge.side)
+
+    def _toggle_edge(self, side: str) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            self._sync_dock_buttons()
+            return
+        if self._edge.side == side:
+            self._leave_edge(reveal=True)
+            return
+        screen = QGuiApplication.screenAt(self.frameGeometry().center()) or self.screen()
+        if screen is not None:
+            self._set_edge(side, screen, self.frameGeometry().center().y())
+        else:
+            self._sync_dock_buttons()
+
+    def _set_edge(self, side: str, screen, anchor: int, normal: QPoint | None = None) -> None:
+        self._stop_active_animation()
+        self.setWindowOpacity(self._config.opacity)
+        before = self._edge.normal_position
+        if normal is None:
+            normal = before if before is not None else self.pos()
+        self._edge.dock(side, screen, anchor, normal)
+        self._sync_dock_buttons()
+
+    def _leave_edge(self, *, restore=True, reveal=False) -> QPoint | None:
+        if not self._edge.active:
+            return None
+        normal = self._edge.clear()
+        self._sync_dock_buttons()
+        if normal is not None:
+            self._rest_pos = QPoint(normal)
+            if restore:
+                self.move(normal)
+        if reveal and not self.isVisible():
+            self.show()
+        self._apply_window_style()
+        return normal
+
+    def _stop_drag_candidate(self) -> None:
+        self._drag_dock_timer.stop()
+        self._drag_edge = None
+
+    def _dock_from_drag(self, pointer: QPoint, target) -> None:
+        screen, side = target
+        normal = self._drag_origin
+        self._drag_offset = self._drag_origin = None
+        self._stop_drag_candidate()
+        self._set_edge(side, screen, pointer.y(), normal)
+        self._save_current_config()
+
+    def _finish_drag_dock(self) -> None:
+        if self._drag_offset is not None and self._drag_edge and left_button_held():
+            pointer = QCursor.pos()
+            if drag_target(pointer) == self._drag_edge:
+                self._dock_from_drag(pointer, self._drag_edge)
+                return
+        self._stop_drag_candidate()
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
             if self.header_bar.geometry().contains(event.position().toPoint()):
+                self._drag_origin = self.pos()
                 self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
                 event.accept()
                 return
@@ -735,14 +835,34 @@ class SplitPasteWindow(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            pointer = event.globalPosition().toPoint()
+            new_position = pointer - self._drag_offset
+            if self._edge.active:
+                if (new_position - self.pos()).manhattanLength() < 5:
+                    return
+                self._leave_edge(restore=False)
+            self.move(new_position)
+            target = drag_target(pointer)
+            if target != self._drag_edge:
+                self._stop_drag_candidate()
+                if target is not None:
+                    self._drag_edge = target
+                    self._drag_dock_timer.start()
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton and self._drag_offset is not None:
-            self._drag_offset = None
+            pointer = event.globalPosition().toPoint()
+            moved = self._drag_origin is not None and (self.pos() - self._drag_origin).manhattanLength() >= 5
+            target = drag_target(pointer) if moved else None
+            if target is not None:
+                self._dock_from_drag(pointer, target)
+                event.accept()
+                return
+            self._drag_offset = self._drag_origin = None
+            self._stop_drag_candidate()
             self._rest_pos = self.pos()
             self._save_current_config()
         super().mouseReleaseEvent(event)
@@ -765,6 +885,8 @@ class SplitPasteWindow(QWidget):
                 self._set_status("新复制已收录，队列停止，请核对进度")
 
     def _hotkey_split_and_show(self) -> None:
+        if self._settings_dialog is not None:
+            return
         if self.isMinimized() or not self.isVisible():
             self.show_with_animation()
         self.load_from_clipboard(force=True)
@@ -1533,9 +1655,8 @@ class SplitPasteWindow(QWidget):
         if self._syncing_ui:
             return
         self._config.always_on_top = checked
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, checked)
-        apply_no_activate_style(int(self.winId()), always_on_top=checked)
-        if not checked:
+        self._apply_window_style(force=True)
+        if not checked and not self._edge.active:
             self.raise_()
             self.activateWindow()
         self._save_current_config()
@@ -1590,6 +1711,7 @@ class SplitPasteWindow(QWidget):
         """Show the window with a smooth fade-in and upward slide animation."""
         if self._is_exiting:
             return
+        self._leave_edge()
         self._stop_active_animation()
 
         target_pos = self._rest_pos if self._rest_pos is not None else self.pos()
@@ -1631,13 +1753,14 @@ class SplitPasteWindow(QWidget):
 
     def _animate_minimize(self) -> None:
         """Minimize to taskbar with a smooth fade-out and downward slide."""
+        saved = self._leave_edge(restore=False)
         if not self.isVisible() or self.isMinimized():
             self.showMinimized()
             return
         self._stop_active_animation()
 
         origin_pos = self.pos()
-        self._rest_pos = origin_pos
+        self._rest_pos = saved if saved is not None else origin_pos
         end_pos = QPoint(origin_pos.x(), origin_pos.y() + 14)
 
         group = QParallelAnimationGroup(self)
@@ -1659,7 +1782,7 @@ class SplitPasteWindow(QWidget):
 
         def _on_done() -> None:
             self.showMinimized()
-            self.move(origin_pos)
+            self.move(self._rest_pos)
             self.setWindowOpacity(self._config.opacity)
             self._anim_group = None
 
@@ -1671,19 +1794,22 @@ class SplitPasteWindow(QWidget):
         if event.type() == QEvent.Type.WindowStateChange:
             was_minimized = bool(event.oldState() & Qt.WindowState.WindowMinimized)
             now_minimized = self.isMinimized()
+            if now_minimized:
+                self._leave_edge()
             if was_minimized and not now_minimized and self.isVisible() and not self._is_exiting:
                 QTimer.singleShot(0, self.show_with_animation)
         super().changeEvent(event)
 
     def _animate_hide(self) -> None:
         """Hide the window to tray with a smooth fade-out and downward slide."""
+        saved = self._leave_edge(restore=False)
         if not self.isVisible() or self.isMinimized():
             self.hide()
             return
         self._stop_active_animation()
 
         origin_pos = self.pos()
-        self._rest_pos = origin_pos
+        self._rest_pos = saved if saved is not None else origin_pos
         end_pos = QPoint(origin_pos.x(), origin_pos.y() + 12)
 
         group = QParallelAnimationGroup(self)
@@ -1705,7 +1831,7 @@ class SplitPasteWindow(QWidget):
 
         def _on_done() -> None:
             self.hide()
-            self.move(origin_pos)
+            self.move(self._rest_pos)
             self.setWindowOpacity(self._config.opacity)
             self._anim_group = None
 
@@ -1714,6 +1840,9 @@ class SplitPasteWindow(QWidget):
         group.start()
 
     def _toggle_visibility(self) -> None:
+        if self._settings_dialog is not None:
+            self.open_settings()
+            return
         if self.isVisible() and not self.isMinimized():
             self._animate_hide()
         else:
@@ -1752,6 +1881,8 @@ class SplitPasteWindow(QWidget):
         if self._is_exiting:
             return
         self._is_exiting = True
+        self._stop_drag_candidate()
+        self._leave_edge()
         self._queue.cancel()
         self._stop_active_animation()
 
