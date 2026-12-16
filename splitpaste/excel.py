@@ -66,7 +66,7 @@ class CellModel(QAbstractTableModel):
         return len(self.rows)
 
     def columnCount(self, parent=None):
-        return len(self.rows[0])
+        return len(self.rows[0]) if self.rows else 0
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role in (Qt.DisplayRole, Qt.ToolTipRole):
@@ -252,10 +252,21 @@ class PastePreview:
                 f" · {self.empty_count} 个空单元格将清空目标")
 
 
+class _ExcelRangeOutOfBounds(ValueError):
+    pass
+
+
+_EXCEL_BOUNDS_MESSAGE = "目标区域超出 Excel 工作表边界，请重选起始单元格"
+
+
 def _target_range(window, rows):
     cell = window.ActiveCell
     height, width = len(rows), len(rows[0])
-    last = f"{column_name(cell.Column + width - 1)}{cell.Row + height - 1}"
+    first_row, first_col = cell.Row, cell.Column
+    last_row, last_col = first_row + height - 1, first_col + width - 1
+    if not (1 <= first_row <= last_row <= 1_048_576 and 1 <= first_col <= last_col <= 16_384):
+        raise _ExcelRangeOutOfBounds
+    last = f"{column_name(last_col)}{last_row}"
     return cell, cell.Worksheet.Range(cell.Address, last), last
 
 
@@ -278,6 +289,8 @@ def preview_cells(rows: list[list[str]], hwnd: int) -> PastePreview | str:
         if target.MergeCells is not False:
             return "目标包含合并单元格，已取消"
         return _preview_details(hwnd, cell, last, rows)
+    except _ExcelRangeOutOfBounds:
+        return _EXCEL_BOUNDS_MESSAGE
     except Exception:
         return "无法预览 Excel 目标，请检查编辑状态和选区"
 
@@ -294,11 +307,14 @@ def paste_cells(rows: list[list[str]], hwnd: int, *, expected: PastePreview | No
             return "工作簿、工作表或目标单元格已改变，未写入"
         if target.MergeCells is not False:
             return "目标包含合并单元格，已取消"
-        # Use literal display text, including leading zeroes and formula-like strings.
+        # Excel's Value2 setter consumes exactly one text-prefix apostrophe.
+        # Keep the target's formatting and preserve original leading apostrophes.
         values = tuple(tuple("'" + value if value else None for value in row) for row in rows)
         if hwnd != win_input.foreground_window():
             return "目标窗口已改变，已取消"
         target.Value2 = values
         return f"已写入 Excel · {len(rows)} 行 × {len(rows[0])} 列"
+    except _ExcelRangeOutOfBounds:
+        return _EXCEL_BOUNDS_MESSAGE
     except Exception:
         return "Excel 写入失败，请检查编辑状态、保护和选区"

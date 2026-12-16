@@ -39,6 +39,12 @@ RAPIDOCR_DOWNLOAD_MIRRORS: tuple[tuple[str, str], ...] = (
     ("GitHub 官方源", RAPIDOCR_PACK_URL),
 )
 SEVEN_ZIP_EXTRACTOR_URL = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
+# Only reuse HTTPS transports already configured for the pinned OCR archive.
+SEVEN_ZIP_EXTRACTOR_URLS = (SEVEN_ZIP_EXTRACTOR_URL,) + tuple(
+    mirror.removesuffix(RAPIDOCR_PACK_URL) + SEVEN_ZIP_EXTRACTOR_URL
+    for _, mirror in RAPIDOCR_DOWNLOAD_MIRRORS if mirror != RAPIDOCR_PACK_URL
+)
+EXTRACTOR_SOURCE_SECONDS = 22.0
 
 PACK_MAX_BYTES = 96 * 1024 * 1024
 EXTRACTOR_MAX_BYTES = 2 * 1024 * 1024
@@ -433,9 +439,22 @@ def _extract_7z(
             continue
         break
     else:
-        _download_file_winhttp(SEVEN_ZIP_EXTRACTOR_URL, extractor, cancel_event=cancel_event,
-                               deadline=deadline, max_bytes=EXTRACTOR_MAX_BYTES)
-        _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event, deadline=deadline)
+        errors = []
+        for url in SEVEN_ZIP_EXTRACTOR_URLS:
+            _check_cancel(cancel_event, deadline)
+            source_deadline = min(deadline, monotonic() + EXTRACTOR_SOURCE_SECONDS)
+            try:
+                _download_file_winhttp(url, extractor, cancel_event=cancel_event,
+                                       deadline=source_deadline, max_bytes=EXTRACTOR_MAX_BYTES)
+                _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event, deadline=source_deadline)
+                break
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, RuntimeError) as exc:
+                errors.append(str(exc))
+                extractor.unlink(missing_ok=True)
+        else:
+            raise OSError("7-Zip 解压器下载或校验失败：" + " | ".join(errors))
     _check_cancel(cancel_event, deadline)
     result = subprocess.run(
         [str(extractor), "x", str(archive), f"-o{dest}", "-y"],

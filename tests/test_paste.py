@@ -162,7 +162,7 @@ def test_hotkey_aliases(qt, monkeypatch):
     dialog.hotkey_split_edit.setText("Alt+Control+V")
     warnings = []
     from PySide6.QtWidgets import QMessageBox
-    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, msg: warnings.append(title))
+    monkeypatch.setattr(app.SettingsDialog, "_info_dialog", lambda parent, title, msg, **kw: warnings.append(title))
     dialog._on_save()
     assert warnings == ["快捷键冲突"]
     assert not dialog.result()
@@ -1254,3 +1254,43 @@ def test_next_button_survives_deleted_group(window):
     window._next_target = ("removed", 0)
     window._update_next_button()
     assert "0/0" not in window.next_btn.text()
+
+
+
+@pytest.mark.parametrize("row,col,rows", [(1_048_576, 1, [["A"], ["B"]]), (1, 16_384, [["A", "B"]])])
+def test_excel_overflow_is_rejected_before_range_lookup(monkeypatch, row, col, rows):
+    from splitpaste import excel
+
+    lookup = Mock()
+    sheet = SimpleNamespace(Range=lookup)
+    cell = SimpleNamespace(Row=row, Column=col, Worksheet=sheet, Address="$A$1")
+    monkeypatch.setattr(excel, "_excel_window", lambda _: SimpleNamespace(ActiveCell=cell))
+    monkeypatch.setattr(excel.win_input, "IS_WINDOWS", True)
+    monkeypatch.setattr(excel.win_input, "foreground_window", lambda: 42)
+    assert excel.preview_cells(rows, 42) == excel._EXCEL_BOUNDS_MESSAGE
+    assert excel.paste_cells(rows, 42) == excel._EXCEL_BOUNDS_MESSAGE
+    lookup.assert_not_called()
+
+
+def test_excel_allows_last_cell_and_empty_grid_model(window):
+    from splitpaste import excel
+
+    lookup = Mock()
+    sheet = SimpleNamespace(Range=lookup)
+    cell = SimpleNamespace(Row=1_048_576, Column=16_384, Worksheet=sheet, Address="$XFD$1048576")
+    assert excel._target_range(SimpleNamespace(ActiveCell=cell), [["A"]])[2] == "XFD1048576"
+    lookup.assert_called_once_with("$XFD$1048576", "XFD1048576")
+    assert excel.CellModel([], window).columnCount() == 0
+
+
+def test_clearing_history_discards_delayed_clipboard_snapshot(window, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    gate = Mock(side_effect=[win_input.ClipboardBusyError(), True])
+    monkeypatch.setattr(app, "clipboard_capture_allowed", gate)
+    window.load_from_clipboard(force=True)
+    assert window._clipboard_retry is not None
+    window._clear_history()
+    QTest.qWait(60)
+    assert not window._history.entries and window._clipboard_retry is None
+    gate.assert_called_once()

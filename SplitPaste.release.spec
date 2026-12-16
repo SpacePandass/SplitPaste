@@ -8,7 +8,7 @@ hiddenimports = []
 hiddenimports += collect_submodules('winrt')
 
 datas = [
-    (str(ROOT / 'README.md'), '.'),
+    (str(ROOT / 'docs' / 'custom-themes.md'), 'docs'),
     (str(ROOT / 'assets' / 'jade-coast.json'), 'assets'),
     (str(ROOT / 'assets' / 'themes'), 'assets/themes'),
 ]

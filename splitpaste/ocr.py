@@ -172,7 +172,34 @@ def _create_winrt_engine():
     return OcrEngine.try_create_from_language(available[0])
 
 
-def recognize_with_winrt(image: QImage) -> OcrOutcome:
+async def _await_winrt_recognition(operation, cancel_event) -> list[str]:
+    async def read():
+        result = await operation
+        return [line.text for line in result.lines]
+
+    task = asyncio.create_task(read())
+    deadline = time.monotonic() + OCR_TIMEOUT_SECONDS
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            done, _ = await asyncio.wait((task,), timeout=min(0.05, remaining))
+            if task in done:
+                return task.result()
+    finally:
+        if not task.done():
+            try:
+                operation.cancel()
+            except Exception:
+                pass
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def recognize_with_winrt(image: QImage, *, cancel_event: threading.Event | None = None) -> OcrOutcome:
     """Run preprocessed Windows built-in WinRT OCR on *image*."""
     if not IS_WINDOWS:
         return OcrOutcome(error="当前系统不支持本地图片识别")
@@ -190,7 +217,13 @@ def recognize_with_winrt(image: QImage) -> OcrOutcome:
     except Exception:
         return OcrOutcome(error="缺少 Windows OCR 运行组件")
 
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError
+
+    writer = bitmap = None
     try:
+        check_cancel()
         engine = _create_winrt_engine()
         if engine is None:
             return OcrOutcome(error="系统未安装 OCR 语言包")
@@ -200,6 +233,7 @@ def recognize_with_winrt(image: QImage) -> OcrOutcome:
         if prepared.isNull():
             return OcrOutcome(error="无效图片")
 
+        check_cancel()
         raw_bytes = bytes(prepared.constBits()[: prepared.sizeInBytes()])
         writer = DataWriter()
         writer.write_bytes(raw_bytes)
@@ -211,20 +245,28 @@ def recognize_with_winrt(image: QImage) -> OcrOutcome:
             BitmapAlphaMode.IGNORE,
         )
 
-        async def _recognize() -> list[str]:
-            result = await engine.recognize_async(bitmap)
-            return [line.text for line in result.lines]
+        async def recognize() -> list[str]:
+            check_cancel()
+            return await _await_winrt_recognition(engine.recognize_async(bitmap), cancel_event)
 
-        async def _bounded() -> list[str]:
-            return await asyncio.wait_for(_recognize(), timeout=OCR_TIMEOUT_SECONDS)
-
-        lines = asyncio.run(_bounded())
+        lines = asyncio.run(recognize())
+        check_cancel()
         return OcrOutcome(text=clean_ocr_text(lines))
+    except InterruptedError:
+        return OcrOutcome(error="已取消识别")
     except TimeoutError:
         return OcrOutcome(error="系统图片识别超时，可手动重试")
     except Exception as exc:
         get_logger(__name__).error("Windows WinRT OCR failed: %s", exc, exc_info=True)
         return OcrOutcome(error=f"识别失败：{exc}")
+    finally:
+        for item in (bitmap, writer):
+            if item is not None:
+                try:
+                    item.close()
+                except Exception:
+                    pass
+
 
 
 def _rapidocr_model_args(models_dir: Path) -> list[str]:
@@ -313,6 +355,8 @@ class RapidOcrRunner:
                     result.put(self._exchange(proc, payload))
                 except Exception as exc:
                     result.put(exc)
+                finally:
+                    self._close_pipes(proc)
 
             worker = threading.Thread(target=exchange, daemon=True)
             worker.start()
@@ -352,15 +396,20 @@ class RapidOcrRunner:
                     proc.wait(timeout=1)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-                if worker is not None:
+                if worker is not None and worker.ident is not None:
                     worker.join(timeout=0.25)
-                if worker is None or not worker.is_alive():
-                    for stream in (proc.stdin, proc.stdout):
-                        if stream is not None:
-                            try:
-                                stream.close()
-                            except OSError:
-                                pass
+                else:
+                    self._close_pipes(proc)
+
+    @staticmethod
+    def _close_pipes(proc) -> None:
+        # The exchanger owns its streams until its final read/write returns.
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 _RAPIDOCR_RUNNER = RapidOcrRunner()
@@ -378,7 +427,7 @@ def recognize_image(image: QImage, *, engine: str = "rapidocr",
         return _RAPIDOCR_RUNNER.recognize(image, cancel_event=cancel_event)
     if cancel_event is not None and cancel_event.is_set():
         return OcrOutcome(error="已取消识别")
-    return recognize_with_winrt(image)
+    return recognize_with_winrt(image, cancel_event=cancel_event)
 
 
 class _OcrSignals(QObject):

@@ -738,7 +738,7 @@ class SettingsDialog(QDialog):
         try:
             main, settings = self._import_preset_images(self._main_appearance, self._settings_appearance)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            self._info_dialog('背景图片保存失败', str(error), warning=True)
             return
         self._main_appearance = main
         self._settings_appearance = settings
@@ -764,7 +764,7 @@ class SettingsDialog(QDialog):
         try:
             main, settings = self._import_preset_images(self._main_appearance, self._settings_appearance)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            self._info_dialog('背景图片保存失败', str(error), warning=True)
             return
         self._main_appearance = main
         self._settings_appearance = settings
@@ -1019,7 +1019,7 @@ class SettingsDialog(QDialog):
                 return
         except OSError:
             pass
-        QMessageBox.warning(self, "无法打开主题文件夹", str(folder))
+        self._info_dialog("无法打开主题文件夹", str(folder), warning=True)
 
     def _show_theme_import(self) -> None:
         dialog = QDialog(self)
@@ -1030,11 +1030,10 @@ class SettingsDialog(QDialog):
         guide = QTextBrowser()
         root = Path(__file__).resolve().parents[1]
         try:
-            readme = (root / "README.md").read_text(encoding="utf-8")
-            section = readme.split("## 自定义主题开发\n", 1)[1].split("\n## ", 1)[0]
+            section = (root / "docs" / "custom-themes.md").read_text(encoding="utf-8")
             guide.setMarkdown(section)
-        except (OSError, IndexError, UnicodeError):
-            guide.setPlainText("请参考 README.md 的自定义主题开发章节。")
+        except (OSError, UnicodeError):
+            guide.setPlainText("请参考项目的 docs/custom-themes.md。")
         layout.addWidget(guide)
         actions = QHBoxLayout()
         example = QPushButton("另存示例…")
@@ -1057,7 +1056,7 @@ class SettingsDialog(QDialog):
             try:
                 Path(filename).write_bytes(source.read_bytes())
             except OSError as exc:
-                QMessageBox.warning(self, "保存失败", str(exc))
+                self._info_dialog("保存失败", str(exc), warning=True)
 
     def _populate_themes(self, selected: str, errors: list[str]) -> None:
         self.theme_combo.blockSignals(True)
@@ -1084,7 +1083,7 @@ class SettingsDialog(QDialog):
         try:
             key = import_theme(Path(filename))
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "主题导入失败", str(exc))
+            self._info_dialog("主题导入失败", str(exc), warning=True)
             return
         self._populate_themes(key, [])
         self._on_theme_preview()
@@ -1168,7 +1167,7 @@ class SettingsDialog(QDialog):
         elif installed:
             self.ocr_pack_status.setText("已安装资源包；运行前会再次验证")
         else:
-            self.ocr_pack_status.setText("未下载（约 70 MB，保存到用户目录）")
+            self.ocr_pack_status.setText("未下载（下载约 70 MiB，解压后约 91 MiB）")
         self.ocr_download_btn.setText("取消下载" if busy else ("重新下载" if installed else "下载资源包"))
         self.ocr_engine_combo.model().item(self.ocr_engine_combo.findData("rapidocr")).setEnabled(trusted)
         self.ocr_download_btn.setEnabled(busy or trust_available(".7z"))
@@ -1201,6 +1200,7 @@ class SettingsDialog(QDialog):
         box.setObjectName("SettingsDialog")
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Icon.Question)
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(text)
         yes_btn = box.addButton(yes_text, QMessageBox.ButtonRole.YesRole)
         no_btn = box.addButton(no_text, QMessageBox.ButtonRole.NoRole)
@@ -1218,6 +1218,7 @@ class SettingsDialog(QDialog):
         box.setObjectName("SettingsDialog")
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(text)
         ok_btn = box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
         ok_btn.setObjectName("PrimaryActionBtn")
@@ -1228,7 +1229,7 @@ class SettingsDialog(QDialog):
     def _prompt_download_before_enable(self) -> None:
         confirmed = self._confirm_dialog(
             "需要先下载识别资源包",
-            "开启高精度图片识别前，需要先下载识别资源包到用户目录（约 70 MB）。\n\n是否立即开始下载？",
+            "开启高精度图片识别前，需要先下载识别资源包到用户目录（下载约 70 MiB，解压后约 91 MiB，安装时另需临时空间）。\n\n是否立即开始下载？",
             yes_text="是",
             no_text="否",
         )
@@ -1374,7 +1375,7 @@ class SettingsDialog(QDialog):
                 return
         except OSError:
             pass
-        QMessageBox.warning(self, "无法打开资源包目录", str(folder))
+        self._info_dialog("无法打开资源包目录", str(folder), warning=True)
 
     def _remove_ocr_pack(self) -> None:
         if not get_rapidocr_dir().is_dir():
@@ -1415,15 +1416,15 @@ class SettingsDialog(QDialog):
 
         if self.chk_enable_hotkeys.isChecked():
             if parse_hotkey(hk_next) is None:
-                QMessageBox.warning(self, "快捷键格式无效", f"顺序粘贴热键格式无效：{hk_next}\n示例：Ctrl+Alt+V")
+                self._info_dialog("快捷键格式无效", f"顺序粘贴热键格式无效：{hk_next}\n示例：Ctrl+Alt+V", warning=True)
                 self.tabs.setCurrentIndex(2)
                 return
             if parse_hotkey(hk_split) is None:
-                QMessageBox.warning(self, "快捷键格式无效", f"读取并显示热键格式无效：{hk_split}\n示例：Ctrl+Alt+S")
+                self._info_dialog("快捷键格式无效", f"读取并显示热键格式无效：{hk_split}\n示例：Ctrl+Alt+S", warning=True)
                 self.tabs.setCurrentIndex(2)
                 return
             if parse_hotkey(hk_next) == parse_hotkey(hk_split):
-                QMessageBox.warning(self, "快捷键冲突", "两个全局快捷键不能相同，请修改其中一个。")
+                self._info_dialog("快捷键冲突", "两个全局快捷键不能相同，请修改其中一个。", warning=True)
                 self.tabs.setCurrentIndex(2)
                 return
 
@@ -1451,7 +1452,7 @@ class SettingsDialog(QDialog):
                 p_main, p_settings = self._import_preset_images(p.main_appearance, p.settings_appearance)
                 saved_presets.append(replace(p, main_appearance=p_main, settings_appearance=p_settings).sanitized())
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, '背景图片保存失败', str(error))
+            self._info_dialog('背景图片保存失败', str(error), warning=True)
             return
 
         auto_start = self.chk_auto_start.isChecked()

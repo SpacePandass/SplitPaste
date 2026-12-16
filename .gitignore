@@ -248,3 +248,5 @@ logs/
 release/
 *.exe
 
+# Legacy local packaging configuration, not the tracked release spec.
+/SplitPaste.spec

@@ -304,6 +304,8 @@ def test_rapidocr_timeout_reaps_a_mock_helper(tmp_path: Path, monkeypatch):
     assert "超时" in runner.recognize(image).error
     proc.kill.assert_called_once()
     proc.wait.assert_called_once_with(timeout=1)
+    proc.stdin.close.assert_called_once()
+    proc.stdout.close.assert_called_once()
 
 
 def test_error_only_logging_file_and_console(tmp_path: Path, capsys, monkeypatch):
@@ -497,7 +499,9 @@ def test_ocr_result_correction_rebuilds_only_affected_group(window, qt, monkeypa
     prior_frame = window._group_frames[prior.entry_id][1]
     entry.pasted_indices.add(1)
     def edit_dialog():
-        dialog = window.findChild(app.QDialog)
+        dialog = window._settings_dialog
+        assert dialog is not None and dialog.parent() is None
+        assert dialog.objectName() == "SettingsDialog"
         dialog.findChild(app.QPlainTextEdit).setPlainText("Corrected,Entry")
         dialog.accept()
 
@@ -523,3 +527,68 @@ def test_local_ocr_pack_enforces_size_and_deadline_and_cleans_stage(tmp_path, mo
     with pytest.raises(TimeoutError, match="超时"):
         ocr_pack.install_rapidocr_archive(archive, ocr_dir=data, deadline=ocr_pack.monotonic() - 1)
     assert not list(data.iterdir())
+
+
+
+def test_ocr_wait_cancels_pending_winrt_operation():
+    import asyncio
+
+    async def check():
+        running = asyncio.Event()
+        cancel = threading.Event()
+
+        async def stall():
+            running.set()
+            await asyncio.Future()
+
+        class Operation:
+            cancel = Mock()
+
+            def __await__(self):
+                return stall().__await__()
+
+        operation = Operation()
+        task = asyncio.create_task(ocr._await_winrt_recognition(operation, cancel))
+        await asyncio.wait_for(running.wait(), timeout=1)
+        cancel.set()
+        with pytest.raises(InterruptedError):
+            await asyncio.wait_for(task, timeout=1)
+        operation.cancel.assert_called_once()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("valid_mirror", [True, False])
+def test_7z_helper_only_runs_after_verified_mirror(tmp_path, monkeypatch, valid_mirror):
+    from time import monotonic
+
+    approved = b"verified test fixture"
+    monkeypatch.setattr(ocr_pack.ocr_trust, "EXTRACTOR_SHA256", hashlib.sha256(approved).hexdigest())
+    urls = tuple(f"https://example.test/{n}" for n in range(1, 4))
+    monkeypatch.setattr(ocr_pack, "SEVEN_ZIP_EXTRACTOR_URLS", urls)
+    tried = []
+
+    def download(url, path, **options):
+        tried.append(url)
+        assert options["max_bytes"] == ocr_pack.EXTRACTOR_MAX_BYTES
+        if url == urls[0]:
+            raise TimeoutError("synthetic network timeout")
+        path.write_bytes(approved if valid_mirror and url == urls[-1] else b"wrong bytes")
+
+    def execute(args, **kwargs):
+        assert Path(args[0]).read_bytes() == approved
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(ocr_pack, "_download_file_winhttp", download)
+    spawn = Mock(side_effect=execute)
+    monkeypatch.setattr(ocr_pack.subprocess, "run", spawn)
+    args = tmp_path/"fake.7z", tmp_path/"out", tmp_path, ()
+    if valid_mirror:
+        ocr_pack._extract_7z(*args, deadline=monotonic()+10)
+        spawn.assert_called_once()
+    else:
+        with pytest.raises(OSError):
+            ocr_pack._extract_7z(*args, deadline=monotonic()+10)
+        spawn.assert_not_called()
+        assert not (tmp_path/"7zr.exe").exists()
+    assert tried == list(urls)

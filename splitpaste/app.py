@@ -206,7 +206,7 @@ class SplitPasteWindow(QWidget):
         self._storage_errors: set[str] = set()
         self._hotkeys_registered = False
         self._post_key_buttons: dict[str, QPushButton] = {}
-        self._settings_dialog: SettingsDialog | None = None
+        self._settings_dialog: QDialog | None = None
         self._excel_preview_data: tuple[list[list[str]], excel.PastePreview] | None = None
         self._anim_group: QParallelAnimationGroup | None = None
         self._is_exiting = False
@@ -523,7 +523,9 @@ class SplitPasteWindow(QWidget):
         self.status_label.setObjectName("StatusBar")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setMinimumWidth(1)
-        self.status_label.setWordWrap(True)
+        self.status_label.setWordWrap(False)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status_label.setToolTip(self.status_label.text())
         footer_row.addWidget(self.status_label, stretch=1)
 
         grip = QSizeGrip(self.root_container)
@@ -1522,13 +1524,16 @@ class SplitPasteWindow(QWidget):
 
     def _edit_ocr_text(self, entry_id: str) -> None:
         entry = self._history.get(entry_id)
-        if not entry or not entry.ocr_text or self._is_exiting:
+        if not entry or not entry.ocr_text or self._is_exiting or self._settings_dialog is not None:
             return
         self._queue.cancel()
         if self._queue.attention is not None:
             self._set_status("请先核对已发送的条目，再校改识别文字")
             return
-        dialog = QDialog(self)
+        dialog = QDialog()
+        dialog.setObjectName("SettingsDialog")
+        dialog.setStyleSheet(get_stylesheet(self._config.theme, self._config.appearance_for("settings")))
+        dialog.setWindowIcon(self.windowIcon())
         dialog.setWindowTitle("校改识别文字")
         dialog.resize(540, 340)
         layout = QVBoxLayout(dialog)
@@ -1541,7 +1546,10 @@ class SplitPasteWindow(QWidget):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
+        self._settings_dialog = dialog
+        self._finish_tray_reveal()
         self._edge.pause(True)
+        self._apply_window_style()
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted or self._history.get(entry_id) is not entry:
                 return
@@ -1555,7 +1563,9 @@ class SplitPasteWindow(QWidget):
                 self._rebuild_history_view()
                 self._set_status("已按校改后的文字重新拆分" if text else "已清除识别文字，图片仍保留")
         finally:
+            self._settings_dialog = None
             dialog.deleteLater()
+            self._apply_window_style()
             self._edge.pause(False)
 
     def _view_raw(self, raw: str) -> None:
@@ -1888,6 +1898,8 @@ class SplitPasteWindow(QWidget):
         self._clear_history(disk=disk)
 
     def _clear_history(self, *, disk: bool = False) -> None:
+        self._clipboard_retry_timer.stop()
+        self._clipboard_retry = None
         self._cancel_excel()
         self._queue.cancel()
         self._queue.dismiss_attention()
