@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -94,8 +95,42 @@ class AppConfig:
             ignore_empty=self.ignore_empty,
         )
 
-    def sanitized(self) -> AppConfig:
-        """Clamp numeric and enum fields to safe ranges."""
+    def sanitized(self, *, notices: list[str] | None = None) -> AppConfig:
+        """Repair malformed fields independently, preserving other preferences."""
+        defaults = AppConfig()
+        invalid: list[str] = []
+
+        def fallback(name):
+            invalid.append(name)
+            return getattr(defaults, name)
+
+        def number(name, convert, minimum, maximum=None):
+            value = getattr(self, name)
+            try:
+                if isinstance(value, bool):
+                    raise ValueError
+                value = convert(value)
+                if convert is float and not math.isfinite(value):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                value = fallback(name)
+            return max(minimum, value) if maximum is None else min(maximum, max(minimum, value))
+
+        def coord(name):
+            value = getattr(self, name)
+            if value is None or type(value) is int:
+                return value
+            return fallback(name)
+
+        def hotkey(name):
+            value = getattr(self, name)
+            return value.strip() if isinstance(value, str) and value.strip() else fallback(name)
+
+        def finish(config):
+            if invalid and notices is not None:
+                notices.append("\u90e8\u5206\u8bbe\u7f6e\u65e0\u6548\uff0c\u4ec5\u8fd9\u4e9b\u5b57\u6bb5\u5df2\u6062\u590d\u9ed8\u8ba4\uff1a" + ", ".join(invalid))
+            return config
+
         presets: list[CustomThemePreset] = []
         seen_ids: set[str] = set()
         if isinstance(self.saved_custom_themes, list):
@@ -122,26 +157,20 @@ class AppConfig:
                     queue.append(key)
         rotation_trigger = self.rotation_trigger if self.rotation_trigger in ("window_open", "interval") else "window_open"
         rotation_mode = self.rotation_mode if self.rotation_mode in ("sequential", "random") else "sequential"
-        try:
-            rotation_interval_minutes = min(1440, max(1, int(self.rotation_interval_minutes)))
-        except (TypeError, ValueError):
-            rotation_interval_minutes = 30
-        try:
-            rotation_index = max(0, int(self.rotation_index))
-        except (TypeError, ValueError):
-            rotation_index = 0
+        rotation_interval_minutes = number("rotation_interval_minutes", int, 1, 1440)
+        rotation_index = number("rotation_index", int, 0)
         language = self.language if self.language in ("zh_CN", "en_US") else "zh_CN"
-        opacity = min(1.0, max(0.5, float(self.opacity)))
+        opacity = number("opacity", float, 0.5, 1.0)
         close_action = self.close_action if self.close_action in ("minimize", "exit") else "minimize"
         ocr_engine = self.ocr_engine if self.ocr_engine in ("off", "rapidocr", "windows") else "off"
         auto_ocr = ocr_engine != "off" and self.ocr_clipboard_image is True
         post_key = self.post_key if self.post_key in ("tab", "enter", "down", "right", "none") else "tab"
-        click_delay_ms = min(300, max(10, int(self.click_delay_ms)))
-        paste_delay_ms = min(500, max(10, int(self.paste_delay_ms)))
-        max_history = min(300, max(5, int(self.max_history)))
-        width = max(276, int(self.window_width))
-        height = max(300, int(self.window_height))
-        return AppConfig(
+        click_delay_ms = number("click_delay_ms", int, 10, 300)
+        paste_delay_ms = number("paste_delay_ms", int, 10, 500)
+        max_history = number("max_history", int, 5, 300)
+        width = number("window_width", int, 276)
+        height = number("window_height", int, 300)
+        return finish(AppConfig(
             language=language,
             auto_start=self.auto_start is True,
             theme=theme,
@@ -161,8 +190,8 @@ class AppConfig:
             remember_position=bool(self.remember_position),
             edge_click_to_open=self.edge_click_to_open is True,
             close_action=close_action,
-            window_x=self.window_x if isinstance(self.window_x, int) else None,
-            window_y=self.window_y if isinstance(self.window_y, int) else None,
+            window_x=coord("window_x"),
+            window_y=coord("window_y"),
             window_width=width,
             window_height=height,
             split_comma=bool(self.split_comma),
@@ -171,7 +200,7 @@ class AppConfig:
             split_tab=bool(self.split_tab),
             split_newline=bool(self.split_newline),
             custom_delimiters=self.custom_delimiters if isinstance(self.custom_delimiters, str) else self.delimiter_states(),
-            text_limit=max(1, min(1_000_000, int(self.text_limit))),
+            text_limit=number("text_limit", int, 1, 1_000_000),
             custom_enabled=bool(self.custom_enabled),
             custom_literal=bool(self.custom_literal),
             strip_items=bool(self.strip_items),
@@ -187,9 +216,9 @@ class AppConfig:
             paste_delay_ms=paste_delay_ms,
             excel_preview=self.excel_preview is True,
             enable_hotkeys=bool(self.enable_hotkeys),
-            hotkey_paste_next=str(self.hotkey_paste_next).strip() or "Ctrl+Alt+V",
-            hotkey_split_clip=str(self.hotkey_split_clip).strip() or "Ctrl+Alt+S",
-        )
+            hotkey_paste_next=hotkey("hotkey_paste_next"),
+            hotkey_split_clip=hotkey("hotkey_split_clip"),
+        ))
 
     def find_custom_preset(self, theme_or_id: str) -> CustomThemePreset | None:
         if not isinstance(theme_or_id, str):
@@ -239,7 +268,7 @@ def load_config(path: Path | None = None, *, notices: list[str] | None = None) -
         filtered.setdefault("excel_preview", False)  # Keep the behavior of older settings files.
         if "ocr_engine" not in filtered and filtered.get("ocr_clipboard_image") is True:
             filtered["ocr_engine"] = "windows"
-        config = AppConfig(**filtered).sanitized()
+        config = AppConfig(**filtered).sanitized(notices=notices)
         if notices is not None and raw.get("theme", "light") != config.theme:
             notices.append("原主题缺失或损坏，已切换到白色主题")
         return config

@@ -143,3 +143,36 @@ def test_excel_preview_defaults_only_for_new_users(tmp_path):
     existing = load_config(config)
     assert not existing.excel_preview
     assert existing.edge_click_to_open
+
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("opacity", None), ("opacity", "nan"), ("click_delay_ms", "broken"),
+    ("paste_delay_ms", float("inf")), ("max_history", []), ("window_width", {}),
+    ("window_height", False), ("text_limit", "null"),
+    ("rotation_interval_minutes", float("inf")), ("rotation_index", None),
+    ("window_x", True), ("window_y", False), ("hotkey_paste_next", None),
+])
+def test_bad_field_does_not_reset_valid_settings(tmp_path, field, bad):
+    import json
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"theme": "dark", "auto_listen": False, "post_key": "right", field: bad}))
+    notices = []
+    loaded = load_config(path, notices=notices)
+    assert loaded.theme == "dark"
+    assert not loaded.auto_listen
+    assert loaded.post_key == "right"
+    assert getattr(loaded, field) == getattr(AppConfig(), field)
+    assert len(notices) == 1 and field in notices[0]
+
+
+def test_invalid_post_key_never_sends_native_input(monkeypatch):
+    from splitpaste import win_input
+
+    def unexpected(*_):
+        raise AssertionError("Must not inject keys")
+
+    monkeypatch.setattr(win_input, "_send_inputs", unexpected)
+    assert not win_input.send_post_key("invalid")
+    assert win_input.send_post_key("none")

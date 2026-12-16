@@ -76,6 +76,7 @@ from splitpaste.win_input import (
     read_windows_clipboard_history,
     register_global_hotkey,
     clipboard_capture_allowed,
+    ClipboardBusyError,
     clipboard_sequence,
     foreground_window,
     set_app_user_model_id,
@@ -192,6 +193,11 @@ class SplitPasteWindow(QWidget):
         self._drag_dock_timer.setSingleShot(True)
         self._drag_dock_timer.setInterval(135)
         self._drag_dock_timer.timeout.connect(self._finish_drag_dock)
+        self._clipboard_retry = None
+        self._clipboard_retry_timer = QTimer(self)
+        self._clipboard_retry_timer.setSingleShot(True)
+        self._clipboard_retry_timer.setInterval(16)
+        self._clipboard_retry_timer.timeout.connect(self._retry_clipboard_read)
         self._queue = PasteQueue(self)
         self._queue.completed.connect(self._paste_completed)
         self._queue.stopped.connect(self._paste_stopped)
@@ -505,7 +511,6 @@ class SplitPasteWindow(QWidget):
         self.items_layout = QVBoxLayout(self.items_container)
         self.items_layout.setContentsMargins(0, 2, 4, 2)
         self.items_layout.setSpacing(8)
-        self.items_layout.addStretch()
         self.items_layout.addStretch()
 
         self.scroll_area.setWidget(self.items_container)
@@ -1000,8 +1005,7 @@ class SplitPasteWindow(QWidget):
         busy = bool(self._queue.jobs)
         self._queue.cancel("剪贴板已改变")
         if self._config.auto_listen:
-            if self.load_from_clipboard(force=False) and busy:
-                self._set_status("新复制已收录，队列停止，请核对进度")
+            self.load_from_clipboard(force=False, interrupted=busy)
 
     def _hotkey_split_and_show(self) -> None:
         if self._settings_dialog is not None:
@@ -1026,7 +1030,12 @@ class SplitPasteWindow(QWidget):
             self._history.merge_system_history(sys_items)
 
         # Also ensure the active clipboard text is captured if not already present
-        snapshot = self._clipboard_content()
+        startup_sequence = clipboard_sequence()
+        try:
+            snapshot = self._clipboard_content()
+        except ClipboardBusyError:
+            self._schedule_clipboard_read(startup_sequence, False, 3, False)
+            snapshot = None
         current_text, source, media = snapshot or ("", False, None)
         if current_text:
             first = self._history.entries[0] if self._history.entries else None
@@ -1059,8 +1068,36 @@ class SplitPasteWindow(QWidget):
             content = (media.label, False, media) if media else (clipboard.text(), False, None)
         return content if clipboard_sequence() == sequence else None
 
-    def load_from_clipboard(self, force: bool = True) -> HistoryEntry | None:
-        snapshot = self._clipboard_content()
+    def load_from_clipboard(self, force: bool = True, *, interrupted: bool = False) -> HistoryEntry | None:
+        self._clipboard_retry_timer.stop()
+        self._clipboard_retry = None
+        return self._capture_clipboard(clipboard_sequence(), force, 3, interrupted)
+
+    def _schedule_clipboard_read(self, sequence: int, force: bool, retries: int, interrupted: bool) -> bool:
+        if not sequence or not retries or self._clipboard_retry is not None:
+            return False
+        self._clipboard_retry = sequence, force, retries - 1, interrupted
+        self._clipboard_retry_timer.start()
+        return True
+
+    def _retry_clipboard_read(self) -> None:
+        if pending := self._clipboard_retry:
+            self._clipboard_retry = None
+            self._capture_clipboard(*pending)
+
+    def _capture_clipboard(self, sequence: int, force: bool, retries: int, interrupted: bool) -> HistoryEntry | None:
+        if self._is_exiting or (not force and (not self._config.auto_listen or self._queue.writing)):
+            return None
+        if sequence != clipboard_sequence() or (sequence and sequence == self._queue.internal_sequence):
+            return None
+        try:
+            snapshot = self._clipboard_content()
+        except ClipboardBusyError:
+            if not self._schedule_clipboard_read(sequence, force, retries, interrupted) and force:
+                self._set_status("\u526a\u8d34\u677f\u6682\u88ab\u5360\u7528\uff0c\u8bf7\u91cd\u8bd5")
+            return None
+        if sequence != clipboard_sequence():
+            return None
         if snapshot is None:
             if force:
                 self._set_status("未读取剪贴板：来源限制保存，或内容正被占用或替换")
@@ -1070,7 +1107,10 @@ class SplitPasteWindow(QWidget):
             if force:
                 self._set_status("剪贴板中没有可读取的文本、图片或文件")
             return None
-        return self.add_clipboard_text(text, is_excel=source, media=media)
+        entry = self.add_clipboard_text(text, is_excel=source, media=media)
+        if entry is not None and interrupted:
+            self._set_status("新复制已收录，队列停止，请核对进度")
+        return entry
 
     def add_clipboard_text(self, text: str, *, is_excel: bool = False, media: Media | None = None) -> HistoryEntry | None:
         """Append *text* to the top of clipboard history without overwriting older items."""
@@ -1149,6 +1189,10 @@ class SplitPasteWindow(QWidget):
         if entry_id is None:
             return
         entry = self._history.get(entry_id)
+        if entry is None or entry.media is None or entry.media.image is None:
+            self._ocr_jobs.pop(entry_id)[0].set()
+            self._pump_image_ocr()
+            return
         engine = self._config.ocr_engine
         if engine == "off" or (engine == "rapidocr" and not trust_available()):
             engine = "windows"
@@ -1600,12 +1644,13 @@ class SplitPasteWindow(QWidget):
 
     def _update_next_button(self) -> None:
         key = self._next_target
-        if key is None:
+        entry = self._history.get(key[0]) if key else None
+        count = self._entry_counts.get(key[0], 0) if key else 0
+        if key is None or entry is None or not 0 <= key[1] < count:
             self.next_btn.setText("粘贴下一项")
             return
-        entry = self._history.get(key[0])
         skip = int(entry.media is not None)
-        self.next_btn.setText(f"粘贴下一项 · {key[1] + 1 - skip}/{self._entry_counts[key[0]] - skip}")
+        self.next_btn.setText(f"粘贴下一项 · {key[1] + 1 - skip}/{count - skip}")
 
     def _refresh_card_states(self, changed=()) -> None:
         pending = self._pending_keys()

@@ -71,14 +71,20 @@ def mark_private_clipboard(mime) -> None:
         mime.setData(f'application/x-qt-windows-mime;value="{name}"', b"\0\0\0\0")
 
 
+class ClipboardBusyError(Exception):
+    """The caller can retry native clipboard access without reading its contents."""
+
+
 def clipboard_capture_allowed() -> bool:
-    """Honor exclusion on manual and automatic capture; fail closed if a flag can't be read."""
+    """Honor exclusion on every capture; distinguish lock contention from a privacy denial."""
     if not IS_WINDOWS:
         return True
     exclude = user32.RegisterClipboardFormatW(CLIPBOARD_EXCLUDE)
     flags = [user32.RegisterClipboardFormatW(name) for name in CLIPBOARD_RESTRICT_FLAGS]
-    if not exclude or not all(flags) or not user32.OpenClipboard(None):
+    if not exclude or not all(flags):
         return False
+    if not user32.OpenClipboard(None):
+        raise ClipboardBusyError
     try:
         if user32.IsClipboardFormatAvailable(exclude):
             return False
@@ -451,8 +457,10 @@ def send_paste() -> bool:
 
 
 def send_post_key(post_key: str) -> bool:
-    vk = POST_KEY_VK_MAP[post_key]
-    return vk is None or _send_inputs([_make_key_input(vk), _make_key_input(vk, True)])
+    if post_key == "none":
+        return True
+    vk = POST_KEY_VK_MAP.get(post_key)
+    return vk is not None and _send_inputs([_make_key_input(vk), _make_key_input(vk, True)])
 
 
 def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:

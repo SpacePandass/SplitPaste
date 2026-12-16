@@ -1204,3 +1204,53 @@ def test_offscreen_recovery_keeps_negative_monitor_layout():
     assert clamp_position(QPoint(-1200, 50), size, [left, right]) == QPoint(-1200, 50)
     assert clamp_position(QPoint(3800, 1100), size, [left, right]) == QPoint(1604, 600)
     assert clamp_position(QPoint(-3500, -100), size, [left, right]) == QPoint(-1280, 0)
+
+
+
+def test_busy_clipboard_automatically_retries_only_once_ready(window, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    window._config.auto_listen = True
+    clipboard = app.QApplication.clipboard()
+    clipboard.mimeData.return_value = None
+    clipboard.text.return_value = "synthetic,clipboard"
+    gate = Mock(side_effect=[win_input.ClipboardBusyError(), True])
+    monkeypatch.setattr(app, "clipboard_capture_allowed", gate)
+    window._on_clipboard_changed()
+    assert window._clipboard_retry_timer.isActive()
+    clipboard.mimeData.assert_not_called()
+    clipboard.text.assert_not_called()
+    QTest.qWait(40)
+    assert [entry.raw_text for entry in window._history.entries] == ["synthetic,clipboard"]
+    assert gate.call_count == 2
+    assert not window._clipboard_retry_timer.isActive()
+
+
+@pytest.mark.parametrize("reason", ["changed", "paused", "private", "still_busy"])
+def test_busy_clipboard_retry_never_reads_a_new_or_private_snapshot(window, monkeypatch, reason):
+    from PySide6.QtTest import QTest
+
+    window._config.auto_listen = True
+    seq = [55]
+    monkeypatch.setattr(app, "clipboard_sequence", lambda: seq[0])
+    gate = Mock(side_effect=(win_input.ClipboardBusyError() if reason == "still_busy" else
+                             [win_input.ClipboardBusyError(), False]))
+    monkeypatch.setattr(app, "clipboard_capture_allowed", gate)
+    clipboard = app.QApplication.clipboard()
+    window.load_from_clipboard(force=reason in ("private", "still_busy"))
+    assert window._clipboard_retry is not None
+    if reason == "changed":
+        seq[0] = 56
+    elif reason == "paused":
+        window._config.auto_listen = False
+    QTest.qWait(120)
+    assert not window._history.entries and not window._clipboard_retry_timer.isActive()
+    assert gate.call_count == {"changed": 1, "paused": 1, "private": 2, "still_busy": 4}[reason]
+    clipboard.mimeData.assert_not_called()
+    clipboard.text.assert_not_called()
+
+
+def test_next_button_survives_deleted_group(window):
+    window._next_target = ("removed", 0)
+    window._update_next_button()
+    assert "0/0" not in window.next_btn.text()

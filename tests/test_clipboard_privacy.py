@@ -35,7 +35,11 @@ def test_capture_uses_windows_privacy_formats_without_reading_content(
     monkeypatch.setattr(win_input, "user32", access, raising=False)
     monkeypatch.setattr(win_input, "kernel32", handles, raising=False)
 
-    assert win_input.clipboard_capture_allowed() is allowed
+    if opened:
+        assert win_input.clipboard_capture_allowed() is allowed
+    else:
+        with pytest.raises(win_input.ClipboardBusyError):
+            win_input.clipboard_capture_allowed()
     assert access.CloseClipboard.call_count == int(opened)
     if not opened or not formats or win_input.CLIPBOARD_EXCLUDE in formats:
         access.GetClipboardData.assert_not_called()

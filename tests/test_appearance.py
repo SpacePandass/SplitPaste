@@ -511,3 +511,24 @@ def test_system_settings_tab_language_autostart_exit_and_opacity(qt, monkeypatch
         assert load_config(path).auto_start is True
     finally:
         dialog.deleteLater()
+
+
+
+def test_restore_default_refreshes_light_theme_glyphs(qt, tmp_path, monkeypatch):
+    from splitpaste.settings_dialog import SettingsDialog
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    dark = SettingsDialog(AppConfig(theme="dark"))
+    light = SettingsDialog(AppConfig(theme="light"))
+    try:
+        def pixels(icon):
+            return icon.pixmap(48, 48).toImage()
+
+        assert pixels(dark.down) != pixels(light.down)
+        dark.reset_defaults_btn.click()
+        assert dark.theme_combo.currentData() == "light"
+        assert all(pixels(getattr(dark, name)) == pixels(getattr(light, name))
+                   for name in ("tick", "down", "up"))
+    finally:
+        dark.deleteLater()
+        light.deleteLater()
