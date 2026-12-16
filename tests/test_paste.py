@@ -885,6 +885,68 @@ def test_rotation_refreshes_existing_excel_grid_without_losing_batch(window):
     assert window._active_entry_id == entry.entry_id and first.pasted_indices == {0}
 
 
+@pytest.mark.parametrize("pinned", [False, True])
+def test_tray_reveal_raises_without_activation_then_restores_pin(window, monkeypatch, pinned):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QSystemTrayIcon
+
+    style = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", style)
+    window._config.always_on_top = pinned
+    assert not window.isVisible()
+    window._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
+    assert window.isVisible()
+    assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    assert style.call_args.kwargs == {"always_on_top": True, "no_activate": True}
+    assert window._tray_reveal_timer.isActive()
+
+    window._on_tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+    assert window.isVisible()
+    assert not app.QApplication.clipboard().mimeData.called
+    window._finish_tray_reveal()
+    assert not window._tray_reveal_timer.isActive()
+    assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating) == pinned
+    assert style.call_args.kwargs == {"always_on_top": pinned, "no_activate": pinned}
+    assert window._config.always_on_top == pinned
+
+
+def test_open_settings_cancels_tray_raise_without_covering_dialog(window, monkeypatch):
+    from PySide6.QtCore import QTimer
+
+    style = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", style)
+    window._config.always_on_top = True
+    window._reveal_from_tray()
+    assert window._tray_revealing
+    seen = []
+
+    def check():
+        seen.append((window._tray_revealing, style.call_args.kwargs["always_on_top"]))
+        style.reset_mock()
+        window._reveal_from_tray()
+        seen.append(style.call_count)
+        window._settings_dialog.reject()
+
+    QTimer.singleShot(0, check)
+    window.open_settings()
+    assert seen == [(False, False), 0]
+    assert style.call_args.kwargs["always_on_top"] is True
+
+
+def test_hide_cancels_pending_tray_raise(window, monkeypatch):
+    monkeypatch.setattr(app.QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    style = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", style)
+    window._config.always_on_top = False
+    window._reveal_from_tray()
+    window._animate_hide()
+    assert not window._tray_revealing
+    assert not window._tray_reveal_timer.isActive()
+    assert style.call_args.kwargs == {"always_on_top": False, "no_activate": False}
+    window._anim_group.setCurrentTime(window._anim_group.duration())
+    assert not window.isVisible()
+
+
 def test_right_click_feedback_without_paste(window):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -1122,7 +1184,7 @@ def test_click_only_edge_and_tray_reveal_without_reading(window, monkeypatch):
     dock.handle.reveal.emit()
     assert not dock.collapsed and dock.side == "left"
     dock._settle_closed(cursor[0])
-    window._toggle_visibility()
+    window._reveal_from_tray()
     assert not dock.collapsed and dock.side == "left"
     read.assert_not_called()
     dock._settle_closed(cursor[0])

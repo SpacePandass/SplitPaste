@@ -212,6 +212,11 @@ class SplitPasteWindow(QWidget):
         self._initial_show_done = False
         self._rotation_timer = QTimer(self)
         self._rotation_timer.timeout.connect(self._advance_theme_rotation)
+        self._tray_revealing = False
+        self._tray_reveal_timer = QTimer(self)
+        self._tray_reveal_timer.setSingleShot(True)
+        self._tray_reveal_timer.setInterval(250)  # Cover the existing 220 ms show animation.
+        self._tray_reveal_timer.timeout.connect(self._finish_tray_reveal)
 
         self._edge = EdgeDock(self)
         self._edge.handle.detach.connect(lambda: self._leave_edge(reveal=True))
@@ -695,7 +700,7 @@ class SplitPasteWindow(QWidget):
 
         menu = QMenu(self)
         show_action = QAction("显示窗口（不读取剪贴板）", self)
-        show_action.triggered.connect(self.show_with_animation)
+        show_action.triggered.connect(self._reveal_from_tray)
         menu.addAction(show_action)
         self._tray_listen_action = QAction(self)
         self._tray_listen_action.triggered.connect(lambda: self.auto_btn.setChecked(not self._config.auto_listen))
@@ -750,6 +755,7 @@ class SplitPasteWindow(QWidget):
             dialog.tabs.setCurrentIndex(1)
             dialog.custom_delim_edit.setFocus()
         self._settings_dialog = dialog
+        self._finish_tray_reveal()
         # An independent, ordinary dialog must not inherit the panel's topmost HWND.
         screen = self.screen()
         if screen is not None:
@@ -807,11 +813,11 @@ class SplitPasteWindow(QWidget):
 
     def _apply_window_style(self, *, force=False) -> None:
         pinned = self._config.always_on_top
-        no_activate = pinned or self._edge.active
+        no_activate = pinned or self._edge.active or self._tray_revealing
+        topmost = (pinned or self._tray_revealing) and self._settings_dialog is None
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, no_activate)
         if force or self.isVisible():
-            apply_no_activate_style(int(self.winId()), always_on_top=pinned and self._settings_dialog is None,
-                                    no_activate=no_activate)
+            apply_no_activate_style(int(self.winId()), always_on_top=topmost, no_activate=no_activate)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -2093,6 +2099,7 @@ class SplitPasteWindow(QWidget):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self._set_status("系统托盘不可用，窗口仍保持显示")
             return
+        self._finish_tray_reveal()
         saved = self._leave_edge(restore=False)
         if not self.isVisible() or self.isMinimized():
             self.hide()
@@ -2130,23 +2137,29 @@ class SplitPasteWindow(QWidget):
         self._anim_group = group
         group.start()
 
-    def _toggle_visibility(self) -> None:
-        if self._settings_dialog is not None:
-            self.open_settings()
+    def _reveal_from_tray(self) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
             return
-        if self._edge.active:
-            self._edge.peek()
-        elif self.isVisible() and not self.isMinimized():
-            self._animate_hide()
-        else:
-            self.show_with_animation()
+        self._tray_revealing = True
+        # Prevent activation before showing; refresh Z-order after Qt maps the window.
+        self._apply_window_style(force=True)
+        self.show_with_animation()
+        self._apply_window_style(force=True)
+        self._tray_reveal_timer.start()
+
+    def _finish_tray_reveal(self) -> None:
+        if not self._tray_revealing:
+            return
+        self._tray_revealing = False
+        self._tray_reveal_timer.stop()
+        self._apply_window_style(force=True)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self._toggle_visibility()
+            self._reveal_from_tray()
 
     def _on_close_button_clicked(self) -> None:
         self._queue.cancel()
@@ -2174,6 +2187,7 @@ class SplitPasteWindow(QWidget):
         if self._is_exiting:
             return
         self._is_exiting = True
+        self._finish_tray_reveal()
         self._stop_drag_candidate()
         self._leave_edge()
         self._queue.cancel()
