@@ -2,4 +2,8 @@ PySide6-Essentials>=6.7.0
 winrt-runtime>=4.0.0; sys_platform == "win32"
 winrt-Windows.ApplicationModel.DataTransfer>=4.0.0; sys_platform == "win32"
 winrt-Windows.Foundation.Collections>=4.0.0; sys_platform == "win32"
+winrt-Windows.Globalization>=4.0.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=4.0.0; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=4.0.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=4.0.0; sys_platform == "win32"
 pywin32>=306; sys_platform == "win32"

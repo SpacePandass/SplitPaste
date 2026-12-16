@@ -35,13 +35,16 @@ def window(qt, monkeypatch):
     monkeypatch.setattr(app.excel, 'is_excel_copy', lambda: False)
     clipboard = Mock()
     clipboard.ownsClipboard.return_value = True
-    clipboard.setText.side_effect = lambda text: setattr(clipboard.text, "return_value", text)
+    clipboard.setMimeData.side_effect = lambda mime: setattr(clipboard.text, "return_value", mime.text())
+    monkeypatch.setattr(app, "clipboard_capture_allowed", lambda: True)
     fake = SimpleNamespace(clipboard=lambda: clipboard)
     for module in (app, paste_queue):
         monkeypatch.setattr(module, "QApplication", fake)
     for module in (app, win_input):
         monkeypatch.setattr(module, "foreground_window", lambda: 43210)
         monkeypatch.setattr(module, "clipboard_sequence", lambda: 55)
+    monkeypatch.setattr(win_input, "external_window", lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(win_input, "window_focus", lambda hwnd: 0)
     monkeypatch.setattr(win_input, "modifiers_held", lambda: False)
     monkeypatch.setattr(win_input, "send_paste", Mock(return_value=True))
     monkeypatch.setattr(win_input, "send_post_key", Mock(return_value=True))
@@ -52,6 +55,8 @@ def window(qt, monkeypatch):
     yield widget
     widget._queue.cancel()
     widget._is_exiting = True
+    widget._ocr_pool.clear()
+    widget._ocr_pool.waitForDone(2000)
     widget.deleteLater()
     qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
@@ -73,14 +78,17 @@ def test_serial_order_and_empty_cell(window):
     assert [j.text for j in q.jobs] == ["A", "", "C"]
     assert not entry.pasted_indices
     clipboard = app.QApplication.clipboard()
-    assert clipboard.setText.call_count == 1
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == 'A'
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b'\0' * 4
     q._step()
     assert not entry.pasted_indices
     q._step()
     assert entry.pasted_indices == {0}
     q._step()
     assert entry.pasted_indices == {0, 1}
-    clipboard.setText.assert_called_with("C")
+    assert clipboard.setMimeData.call_args.args[0].text() == "C"
     q._step()
     q._step()
     assert entry.pasted_indices == {0, 1, 2}
@@ -111,6 +119,7 @@ def test_failure_stops_queue(window, failure, monkeypatch):
     assert not q.jobs and not q.timer.isActive()
     assert not entry.pasted_indices
     assert window._next_target == (entry.entry_id, 0)
+    assert (q.attention is not None) == (failure in ("paste", "post"))
     if failure != "post":
         win_input.send_post_key.assert_not_called()
 
@@ -181,6 +190,98 @@ def test_real_timer_and_modifier_release(window, monkeypatch):
     win_input.send_post_key.assert_not_called()
 
 
+def test_batch_does_not_cross_groups_or_include_folded_items(window):
+    older = window.add_clipboard_text("old,secret")
+    latest = window.add_clipboard_text("one,two")
+    window._toggle_group_collapsed(latest.entry_id)
+    window.paste_next_item()
+    assert not window._queue.jobs
+    window._toggle_group_collapsed(latest.entry_id)
+    window.paste_next_item()
+    window.paste_next_item()
+    window.paste_next_item()
+    assert [job.key for job in window._queue.jobs] == [(latest.entry_id, 0), (latest.entry_id, 1)]
+    for _ in range(4):
+        window._queue._step()
+    assert not older.pasted_indices
+    assert latest.pasted_indices == {0, 1}
+    assert window._next_target is None
+    window.paste_next_item()
+    assert not window._queue.jobs
+    assert window.add_clipboard_text("one,two") is latest
+    assert latest.pasted_indices == set()
+    assert window._next_target == (latest.entry_id, 0)
+
+
+def test_post_failure_never_resends_and_can_retry_only_navigation(window):
+    entry = window.add_clipboard_text("one,two")
+    window.paste_next_item()
+    window.paste_next_item()
+    q = window._queue
+    q._step()
+    win_input.send_post_key.return_value = False
+    q._step()
+    assert q.attention.key == (entry.entry_id, 0)
+    assert win_input.send_paste.call_count == 1
+    window.paste_next_item()
+    window.paste_target(entry.entry_id, 0)
+    assert win_input.send_paste.call_count == 1
+    assert not q.jobs
+    win_input.send_post_key.return_value = True
+    window._attention_buttons["navigate"].click()
+    q._step()
+    assert not q.attention
+    assert win_input.send_paste.call_count == 1
+    assert win_input.send_post_key.call_count == 2
+    assert entry.pasted_indices == {0}
+    assert window._next_target == (entry.entry_id, 1)
+
+
+def test_private_clipboard_is_not_read_even_on_manual_capture(window, monkeypatch):
+    clipboard = app.QApplication.clipboard()
+    monkeypatch.setattr(app, "clipboard_capture_allowed", lambda: False)
+    window._config.auto_listen = True
+    window._on_clipboard_changed()
+    window.load_from_clipboard(force=True)
+    clipboard.text.assert_not_called()
+    clipboard.mimeData.assert_not_called()
+    assert not window._history.entries
+
+
+def test_disk_clear_honors_disabled_saving_and_does_not_clear_windows(window, tmp_path):
+    window._persist_config = True
+    window._config.import_system_history = True
+    disk = tmp_path / "SplitPaste" / "history.json"
+    disk.parent.mkdir()
+    disk.write_text('[{"raw_text":"sample"}]', encoding="utf-8")
+    window.add_clipboard_text("demo")
+    window._clear_history()
+    assert disk.exists()
+    assert not window._history.entries
+    window._clear_history(disk=True)
+    assert not disk.exists()
+    assert not load_config().import_system_history
+    assert window._disk_clear_guard()
+    assert "Windows 历史未清除" in window.status_label.text()
+    app.read_windows_clipboard_history.assert_not_called()
+
+
+def test_failed_new_hotkey_preserves_old_and_warns_separately(window, monkeypatch):
+    from dataclasses import replace
+    staged = replace(window._config, enable_hotkeys=True, hotkey_paste_next="Ctrl+Alt+F8")
+    monkeypatch.setattr(app.SettingsDialog, "exec", lambda self: app.QDialog.Accepted)
+    monkeypatch.setattr(app.SettingsDialog, "result_config", lambda self: staged)
+    register = Mock(side_effect=[["Ctrl+Alt+F8"], []])
+    monkeypatch.setattr(window, "_register_hotkeys_for", register)
+    window._persist_config = True
+    window.open_settings()
+    assert register.call_count == 2
+    assert not load_config().enable_hotkeys
+    assert load_config().hotkey_paste_next == "Ctrl+Alt+V"
+    assert "新热键不可用" in window.warning_label.text()
+    assert "设置已保存" in window.status_label.text()
+
+
 def test_second_launch_wakes_window(tmp_path):
     import subprocess
     import sys
@@ -232,6 +333,249 @@ def test_settings_dialog_released_on_close(window, qt):
         assert not isValid(dialogs[-1])
 
 
+def test_edge_geometry_and_internal_monitor_join():
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from splitpaste.edge_dock import dock_geometry, outer_edge_at
+
+    left = QRect(-1280, 0, 1280, 900)
+    right = QRect(0, 140, 1000, 800)
+    assert outer_edge_at(QPoint(-1, 300), left, [left, right]) is None
+    assert outer_edge_at(QPoint(0, 300), right, [left, right]) is None
+    assert outer_edge_at(QPoint(-1, 40), left, [left, right]) == "right"
+    assert outer_edge_at(QPoint(-1280, 300), left, [left, right]) == "left"
+    assert outer_edge_at(QPoint(998, 300), right, [left, right]) == "right"
+    assert outer_edge_at(QPoint(900, 300), right, [left, right]) is None
+    pos, strip = dock_geometry(left, QSize(350, 460), "right", -10, 1000)
+    assert pos == QPoint(-350, 0) and strip.width() == 9 and strip.right() == -1
+    assert strip.height() == 116 and strip.bottom() == 459
+    assert QRect(pos, QSize(350, 460)).contains(strip)
+    # A short work area still contains the whole shadow on either side.
+    short = QRect(-30, -40, 8, 80)
+    for side in ("left", "right"):
+        pos, strip = dock_geometry(short, QSize(350, 460), side, 200, -100)
+        assert pos == short.topLeft() and strip == short
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_edge_button_shows_shadow_and_hover_peeks_without_activation(window, qt, monkeypatch, side):
+    from PySide6.QtCore import QPoint, Qt
+    from splitpaste import edge_dock
+
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    timer = [0.0]
+    pointer = [QPoint(-2000, -2000)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: timer[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: pointer[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
+    window._config.always_on_top = False
+    window.move(140, 120)
+    window.show()
+    window._dock_buttons[side].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert dock.side == side and dock.collapsed and dock.handle.isVisible() and not window.isVisible()
+    assert dock._motion is None
+    area = window.screen().availableGeometry()
+    marker = dock.handle.geometry()
+    assert (marker.left() if side == "left" else marker.right()) == (area.left() if side == "left" else area.right())
+    assert marker.width() == 9 and marker.height() == 116
+    assert dock.handle.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+    # The added length is active, but a fleeting pass does not open it.
+    outside = QPoint(-2000, -2000)
+    pointer[0] = QPoint(marker.center().x(), marker.bottom())
+    dock._poll()
+    timer[0] = 0.029
+    dock._poll()
+    assert dock.collapsed
+    pointer[0] = outside
+    dock._poll()
+    pointer[0] = QPoint(marker.center().x(), marker.top())
+    timer[0] = 0.100
+    dock._poll()
+    timer[0] = 0.129
+    dock._poll()
+    assert dock.collapsed
+    timer[0] = 0.131
+    dock._poll()
+    assert window.isVisible() and not dock.collapsed and not dock.handle.isVisible()
+    assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
+    pointer[0] = outside
+    timer[0] = 0.400
+    dock._poll()
+    timer[0] = 0.559
+    dock._poll()
+    assert window.isVisible()
+    pointer[0] = window.frameGeometry().center()
+    dock._poll()
+    pointer[0] = outside
+    timer[0] = 0.600
+    dock._poll()
+    timer[0] = 0.759
+    dock._poll()
+    assert window.isVisible()
+    timer[0] = 0.761
+    dock._poll()
+    assert not window.isVisible() and dock.handle.isVisible()
+
+    dock.handle.detach.emit()
+    assert not dock.active and not dock.handle.isVisible() and window.isVisible()
+
+
+def test_drag_docks_when_pointer_hits_outer_edge_not_when_panel_touches(window, qt, monkeypatch):
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from splitpaste import edge_dock
+
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    window.show()
+    area = window.screen().geometry()
+    window.move(area.left() + 130, area.top() + 60)
+    left = Qt.MouseButton.LeftButton
+    none = Qt.MouseButton.NoButton
+    mods = Qt.KeyboardModifier.NoModifier
+    local = QPointF(30, 12)
+
+    def event(kind, global_pos, button, buttons):
+        return QMouseEvent(kind, local, QPointF(global_pos), button, buttons, mods)
+
+    start = window.pos() + QPoint(30, 12)
+    window.mousePressEvent(event(QEvent.Type.MouseButtonPress, start, left, left))
+    panel_only = QPoint(area.left() + 30, start.y())
+    window.mouseMoveEvent(event(QEvent.Type.MouseMove, panel_only, none, left))
+    assert window.x() == area.left() and not window._drag_dock_timer.isActive()
+    window.mouseReleaseEvent(event(QEvent.Type.MouseButtonRelease, panel_only, left, none))
+    assert not window._edge.active
+
+    start = window.pos() + QPoint(30, 12)
+    window.mousePressEvent(event(QEvent.Type.MouseButtonPress, start, left, left))
+    edge = QPoint(area.left(), start.y())
+    window.mouseMoveEvent(event(QEvent.Type.MouseMove, edge, none, left))
+    assert window._drag_dock_timer.isActive()
+    window.mouseReleaseEvent(event(QEvent.Type.MouseButtonRelease, edge, left, none))
+    assert window._edge.side == "left" and window._edge.collapsed and not window.isVisible()
+    window._leave_edge(reveal=True)
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_settings_remains_non_topmost_and_pauses_edge_auto_hide(window, qt, monkeypatch, pinned):
+    from PySide6.QtCore import QTimer, Qt
+    from splitpaste import edge_dock
+
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    window._config.always_on_top = pinned
+    window.show()
+    window._dock_buttons["right"].click()
+    window._edge._timer.stop()
+    window._edge._reveal()
+    observed = []
+
+    def inspect():
+        dialog = window._settings_dialog
+        observed.append((dialog.isVisible(), dialog.parent() is None,
+                         bool(dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint),
+                         native.call_args.kwargs["always_on_top"], window._edge._paused))
+        window._edge._poll()
+        observed.append(window.isVisible())
+        dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    window.settings_btn.click()
+    assert observed == [(True, True, False, False, True), True]
+    assert native.call_args.kwargs == {"always_on_top": pinned, "no_activate": True}
+    assert not window._edge._paused
+    window._leave_edge()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_animated_edge_clips_to_screen_and_reverses_on_reentry(window, qt, monkeypatch, side):
+    from PySide6.QtCore import QPoint
+    from splitpaste import edge_dock
+
+    native = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", native)
+    tick = [0.0]
+    pointer = [QPoint(-10000, -10000)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: pointer[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: True)
+    window._config.always_on_top = False
+    window.move(140, 120)
+    window.show()
+    window._dock_buttons[side].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert window.isVisible() and dock._motion == "closing" and not dock.handle.isVisible()
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert dock.collapsed and not window.isVisible() and dock.handle.isVisible()
+
+    pointer[0] = dock.handle.geometry().center()
+    dock._poll()
+    tick[0] = 0.12
+    dock._poll()
+    assert dock._motion == "opening" and window.isVisible()
+    assert dock._animation.duration() == 115
+    assert native.call_args.kwargs == {"always_on_top": False, "no_activate": True}
+    dock._animation.setCurrentTime(25)
+    assert 0 < window.windowOpacity() < dock._opacity
+    clipped = window.mask().boundingRect()
+    assert not clipped.isEmpty() and clipped.width() < window.width()
+    assert dock._area.contains(clipped.translated(window.pos()))
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert dock._motion is None and window.mask().isEmpty() and not dock.handle.isVisible()
+
+    pointer[0] = QPoint(-10000, -10000)
+    tick[0] = 1.0
+    dock._poll()
+    tick[0] = 1.35
+    dock._poll()
+    assert dock._motion == "closing" and window.isVisible()
+    assert dock._animation.duration() == 105
+    dock._animation.setCurrentTime(80)
+    current_pos, current_opacity = window.pos(), window.windowOpacity()
+    pointer[0] = dock.handle.geometry().center()
+    dock._poll()
+    assert dock._motion == "opening" and window.isVisible()
+    assert 45 <= dock._animation.duration() < 115
+    assert window.pos() == current_pos and abs(window.windowOpacity() - current_opacity) < 0.01
+    dock._animation.setCurrentTime(dock._animation.duration())
+    assert not dock.collapsed and window.mask().isEmpty() and not dock.handle.isVisible()
+    window._leave_edge()
+
+
+def test_settings_pauses_in_flight_edge_animation(window, qt, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from splitpaste import edge_dock
+
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: True)
+    window.show()
+    window._dock_buttons["right"].click()
+    dock = window._edge
+    dock._timer.stop()
+    dock._animation.setCurrentTime(dock._animation.duration())
+    dock._reveal()
+    dock._animation.setCurrentTime(45)
+    assert dock._motion == "opening"
+    observed = []
+
+    def inspect():
+        observed.append((dock._paused, dock._motion, window.isVisible(), window.mask().isEmpty()))
+        window._settings_dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    window.settings_btn.click()
+    assert observed == [(True, None, True, True)]
+    assert not dock._paused and window.isVisible()
+    window._leave_edge()
+
+
 def test_theme_switch_keeps_card_state_and_icons(window, qt):
     entry = window.add_clipboard_text("Alpha,Beta,Gamma")
     window._toggle_item_pasted(entry.entry_id, 0)
@@ -280,6 +624,7 @@ def test_default_theme_settings_roundtrip(qt, key, tmp_path):
 
 
 def test_excel_grid_release(window, monkeypatch, qt):
+    window._config.excel_preview = False  # Ensure the existing direct-write opt-out still works.
     from PySide6.QtCore import Qt, QPoint
     from PySide6.QtTest import QTest
     monkeypatch.setattr(app.excel, "is_excel_copy", lambda: True)
@@ -337,6 +682,28 @@ def test_excel_target_guard(monkeypatch):
     assert "已写入" in excel.paste_cells(rows, 42)
     sheet.Range.assert_called_with("$Z$5", "AA6")
     assert target.Value2 == (("'001", "'=2+3"), (None, "'D"))
+
+
+def test_excel_preview_declines_changed_sheet_without_writing(monkeypatch):
+    excel = app.excel
+    target = SimpleNamespace(MergeCells=False, Value2=None)
+    sheet = Mock()
+    sheet.Name = "Demo"
+    sheet.Parent.FullName = "Workbook.xlsx"
+    sheet.Range.return_value = target
+    cell = SimpleNamespace(Row=5, Column=26, Address="$Z$5", Worksheet=sheet)
+    monkeypatch.setattr(win_input, "IS_WINDOWS", True)
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 42)
+    monkeypatch.setattr(excel, "_excel_window", lambda hwnd: SimpleNamespace(ActiveCell=cell))
+    rows = [["A", ""], ["C", "D"]]
+    preview = excel.preview_cells(rows, 42)
+    assert preview.sheet == "Demo" and preview.last == "AA6" and preview.empty_count == 1
+    assert target.Value2 is None
+    sheet.Name = "Another sheet"
+    assert "未写入" in excel.paste_cells(rows, 42, expected=preview)
+    assert target.Value2 is None
+    sheet.Name = "Demo"
+    assert "已写入" in excel.paste_cells(rows, 42, expected=preview)
 
 
 def test_excel_cells_and_history(tmp_path):
@@ -416,7 +783,7 @@ def test_media_roundtrip(window, tmp_path, kind):
     assert entry.media and len(window._flat_targets) == 1
     history = tmp_path / "saved.json"
     window._history.save(history)
-    assert history.read_text(encoding="utf8").strip() == "[]"
+    assert not history.exists()
     if kind == "missing":
         paths[0].rename(tmp_path / "renamed.png")
     window._card_buttons[window._flat_targets[0]].click()
@@ -495,7 +862,7 @@ def test_right_click_feedback_without_paste(window):
     QTest.mouseClick(card, Qt.RightButton)
     assert entry.pasted_indices == {0}
     assert "手动标记" in window.status_label.text()
-    assert "未执行粘贴" in window.status_label.text()
+    assert "未发送粘贴" in window.status_label.text()
     QTest.mouseClick(card, Qt.RightButton)
     assert not entry.pasted_indices and "已取消" in window.status_label.text()
     assert not window._queue.jobs
@@ -572,7 +939,7 @@ def test_large_text_one_card_exact_paste(window, monkeypatch, excel_source):
     assert len(card.toolTip()) < 600
     assert card.full_text is raw
     window.paste_next_item()
-    app.QApplication.clipboard().setText.assert_called_once_with(raw)
+    assert app.QApplication.clipboard().setMimeData.call_args.args[0].text() == raw
     window._queue._step()
     win_input.send_paste.assert_called_once()
 
@@ -617,3 +984,129 @@ def test_theme_guide_folder_and_export(qt, tmp_path, monkeypatch):
     assert "色板字段" in texts[0] and "jade_coast" in texts[0]
     assert output.read_bytes() == (Path(__file__).parents[1] / "assets/jade-coast.json").read_bytes()
     dialog.deleteLater()
+
+
+
+def test_paste_rejects_other_windows_in_this_process(window, monkeypatch):
+    window.add_clipboard_text("A,B")
+    monkeypatch.setattr(win_input, "external_window", lambda hwnd: False)
+    window.paste_next_item()
+    assert not window._queue.jobs
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+    win_input.send_paste.assert_not_called()
+
+
+@pytest.mark.parametrize("after_paste", [False, True])
+def test_paste_detects_native_focus_change_inside_same_window(window, monkeypatch, after_paste):
+    focus = [100]
+    monkeypatch.setattr(win_input, "window_focus", lambda hwnd: focus[0])
+    entry = window.add_clipboard_text("A,B")
+    window.paste_next_item()
+    queue = window._queue
+    if after_paste:
+        queue._step()
+    focus[0] = 101
+    queue._step()
+    win_input.send_post_key.assert_not_called()
+    assert not entry.pasted_indices and not queue.jobs
+    assert win_input.send_paste.call_count == int(after_paste)
+    if after_paste:
+        assert queue.attention is not None
+        assert not queue.resolve("navigate")
+        assert not queue.resolve("resend")
+        assert queue.resolve("confirm")
+    else:
+        assert queue.attention is None
+
+
+def test_window_handle_kept_for_unaffected_group_on_copy_and_collapse(window):
+    oldest = window.add_clipboard_text("A,B")
+    current = window.add_clipboard_text("C,D")
+    oldest_frame = window._group_frames[oldest.entry_id][1]
+    oldest_card = window._card_buttons[oldest.entry_id, 0]
+    window.add_clipboard_text("E,F")
+    assert window._group_frames[oldest.entry_id][1] is oldest_frame
+    assert window._card_buttons[oldest.entry_id, 0] is oldest_card
+    window._toggle_group_collapsed(current.entry_id)
+    assert window._group_frames[oldest.entry_id][1] is oldest_frame
+    assert window._card_buttons[oldest.entry_id, 0] is oldest_card
+    window._delete_history_entry(current.entry_id)
+    assert current.entry_id not in window._group_frames
+    assert window._history.get(current.entry_id) is None
+
+
+def test_excel_bounded_grid_uses_raw_text_when_too_large(window):
+    text = "\t".join("x" for _ in range(257))
+    assert app.excel.parse_cells(text) == []
+    assert len(app.excel.parse_cells("x\n" * 2000)) == 2000
+    assert app.excel.parse_cells("x\n" * 2001) == []
+    assert app.excel.parse_cells(("x\t" * 249 + "\n") * 101) == []
+    entry = window.add_clipboard_text(text, is_excel=True)
+    assert entry.entry_id in window._raw_ids and not entry.use_grid(window.current_split_options())
+    assert window._target_texts[entry.entry_id, 0] == text
+
+
+def test_excel_default_preview_shows_target_details_and_requires_confirmation(window, monkeypatch):
+    assert window._config.excel_preview
+    book = r"C:\fake\Workbook.xlsx"
+    preview = app.excel.PastePreview(43210, book, "Example", "$B$3", "C4", 2)
+    monkeypatch.setattr(app.excel, "preview_cells", Mock(return_value=preview))
+    write = Mock(return_value="ok")
+    monkeypatch.setattr(app.excel, "paste_cells", write)
+    window._paste_excel([["A", ""], ["", "D"]])
+    assert "Workbook.xlsx" in window._excel_label.text()
+    assert "Example" in window._excel_label.text()
+    assert "$B$3:C4" in window._excel_label.text()
+    assert "2 个空单元格" in window._excel_label.text()
+    write.assert_not_called()
+    window._confirm_excel()
+    write.assert_called_once_with([["A", ""], ["", "D"]], 43210, expected=preview)
+
+
+def test_click_only_edge_and_tray_reveal_without_reading(window, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from splitpaste import edge_dock
+
+    t = [0.]
+    cursor = [QPoint(-1200, -1200)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: t[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: cursor[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    read = Mock()
+    monkeypatch.setattr(window, "load_from_clipboard", read)
+    window._edge.set_click_to_open(True)
+    window.show()
+    window._dock_buttons["left"].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert dock.collapsed
+    cursor[0] = dock.handle.geometry().center()
+    dock._poll()
+    t[0] = 0.2
+    dock._poll()
+    assert dock.collapsed
+    dock.handle.reveal.emit()
+    assert not dock.collapsed and dock.side == "left"
+    dock._settle_closed(cursor[0])
+    window._toggle_visibility()
+    assert not dock.collapsed and dock.side == "left"
+    read.assert_not_called()
+    dock._settle_closed(cursor[0])
+    window._hotkey_split_and_show()
+    assert not dock.collapsed and dock.side == "left"
+    read.assert_called_once_with(force=True)
+    window._leave_edge()
+
+
+def test_offscreen_recovery_keeps_negative_monitor_layout():
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from splitpaste.edge_dock import clamp_position
+
+    left = QRect(-1280, 0, 1280, 960)
+    right = QRect(0, 100, 1920, 980)
+    size = QSize(316, 480)
+    assert clamp_position(QPoint(-1200, 50), size, [left, right]) == QPoint(-1200, 50)
+    assert clamp_position(QPoint(3800, 1100), size, [left, right]) == QPoint(1604, 600)
+    assert clamp_position(QPoint(-3500, -100), size, [left, right]) == QPoint(-1280, 0)

@@ -41,6 +41,12 @@ def test_migrate_and_move_exe(tmp_path, monkeypatch):
     assert migrated.theme == "custom"
     assert migrated.appearance_for("main").font_color == "#123456"
     assert migrated.appearance_for("settings").font_color == "#abcdef"
+    assert not migrated.persist_history
+    assert not migrated.import_system_history
+    probe = ClipboardHistory()
+    probe.load()
+    assert probe.entries == []
+    assert storage.read_legacy_history(old / "history.json", 50)[0]["raw_text"] == "old"
     config.save_config(config.AppConfig(theme="dark"))
     assert config.load_config(source).theme == "custom"
     history.add("new")
@@ -64,7 +70,8 @@ def test_fallback_and_partial_migration(tmp_path, monkeypatch):
     assert config.load_config().theme == "dark"
     history = ClipboardHistory()
     history.load()
-    assert history.entries[0].raw_text == "test"
+    assert history.entries == []
+    assert storage.read_legacy_history(tmp_path / "history.json", 50) == [{"raw_text": "test"}]
 
 
 def test_reload_and_fallback():

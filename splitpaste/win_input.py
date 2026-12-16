@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from ctypes import wintypes
 
@@ -24,6 +25,9 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+
+# Only for reading the physical pointer's outer monitor edge.
+MONITOR_DEFAULTTONULL = 0
 
 # Window messages
 WM_MOUSEACTIVATE = 0x0021
@@ -55,6 +59,47 @@ POST_KEY_VK_MAP: dict[str, int | None] = {
     "right": VK_RIGHT,
     "none": None,
 }
+
+# Native Windows clipboard privacy formats; Qt exposes these as custom Windows MIME.
+CLIPBOARD_EXCLUDE = "ExcludeClipboardContentFromMonitorProcessing"
+CLIPBOARD_RESTRICT_FLAGS = ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+
+
+def mark_private_clipboard(mime) -> None:
+    mime.setData(f'application/x-qt-windows-mime;value="{CLIPBOARD_EXCLUDE}"', b"\x01\0\0\0")
+    for name in CLIPBOARD_RESTRICT_FLAGS:
+        mime.setData(f'application/x-qt-windows-mime;value="{name}"', b"\0\0\0\0")
+
+
+def clipboard_capture_allowed() -> bool:
+    """Honor exclusion on manual and automatic capture; fail closed if a flag can't be read."""
+    if not IS_WINDOWS:
+        return True
+    exclude = user32.RegisterClipboardFormatW(CLIPBOARD_EXCLUDE)
+    flags = [user32.RegisterClipboardFormatW(name) for name in CLIPBOARD_RESTRICT_FLAGS]
+    if not exclude or not all(flags) or not user32.OpenClipboard(None):
+        return False
+    try:
+        if user32.IsClipboardFormatAvailable(exclude):
+            return False
+        for fmt in flags:
+            if not user32.IsClipboardFormatAvailable(fmt):
+                continue
+            handle = user32.GetClipboardData(fmt)
+            if not handle or kernel32.GlobalSize(handle) < 4:
+                return False
+            value = kernel32.GlobalLock(handle)
+            if not value:
+                return False
+            try:
+                if ctypes.wintypes.DWORD.from_address(value).value != 1:
+                    return False
+            finally:
+                kernel32.GlobalUnlock(handle)
+        return True
+    finally:
+        user32.CloseClipboard()
+
 
 # SendInput structures
 INPUT_KEYBOARD = 1
@@ -103,6 +148,22 @@ if IS_WINDOWS:
         ]
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for name, args, result in (
+        ("RegisterClipboardFormatW", [wintypes.LPCWSTR], wintypes.UINT),
+        ("IsClipboardFormatAvailable", [wintypes.UINT], wintypes.BOOL),
+        ("OpenClipboard", [wintypes.HWND], wintypes.BOOL),
+        ("CloseClipboard", [], wintypes.BOOL),
+        ("GetClipboardData", [wintypes.UINT], wintypes.HANDLE),
+    ):
+        func = getattr(user32, name)
+        func.argtypes = args
+        func.restype = result
+    for name, result in (("GlobalSize", ctypes.c_size_t), ("GlobalLock", ctypes.c_void_p),
+                         ("GlobalUnlock", wintypes.BOOL)):
+        func = getattr(kernel32, name)
+        func.argtypes = [wintypes.HANDLE]
+        func.restype = result
 
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         _GetWindowLongPtr = user32.GetWindowLongPtrW
@@ -130,6 +191,30 @@ if IS_WINDOWS:
     ]
     user32.SetWindowPos.restype = wintypes.BOOL
 
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = wintypes.HANDLE
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    *((name, wintypes.HWND) for name in (
+                        "hwndActive", "hwndFocus", "hwndCapture", "hwndMenuOwner",
+                        "hwndMoveSize", "hwndCaret")),
+                    ("rcCaret", wintypes.RECT)]
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -160,7 +245,42 @@ def set_app_user_model_id(app_id: str = "SplitPaste.App") -> None:
         pass
 
 
-def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
+def cursor_outer_screen_edge() -> str | None:
+    """Return a physical desktop left/right boundary, not an internal monitor join."""
+    if not IS_WINDOWS:
+        return None
+    point = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    monitor = user32.MonitorFromPoint(point, MONITOR_DEFAULTTONULL)
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    bounds = info.rcMonitor
+    for side, edge, outside in (("left", bounds.left, bounds.left - 1),
+                                ("right", bounds.right - 1, bounds.right)):
+        if abs(point.x - edge) <= 1 and not user32.MonitorFromPoint(
+            wintypes.POINT(outside, point.y), MONITOR_DEFAULTTONULL,
+        ):
+            return side
+    return None
+
+
+def client_animations_enabled() -> bool:
+    """Read Windows' setting without changing it."""
+    if not IS_WINDOWS:
+        return True
+    enabled = wintypes.BOOL(True)
+    ok = user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)  # SPI_GETCLIENTAREAANIMATION
+    return not ok or bool(enabled.value)
+
+
+def left_mouse_held() -> bool:
+    return bool(IS_WINDOWS and user32.GetAsyncKeyState(0x01) & 0x8000)
+
+
+def apply_no_activate_style(hwnd: int, always_on_top: bool = True, *, no_activate: bool | None = None) -> None:
     """Allow taskbar activation when unpinned. Mouse clicks use WM_MOUSEACTIVATE."""
     if not IS_WINDOWS or not hwnd:
         return
@@ -171,10 +291,13 @@ def apply_no_activate_style(hwnd: int, always_on_top: bool = True) -> None:
     ex_style = _GetWindowLongPtr(hwnd, GWL_EXSTYLE)
     ex_style &= ~WS_EX_TOOLWINDOW
     ex_style |= WS_EX_APPWINDOW
+    ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
     if always_on_top:
-        ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE
-    else:
-        ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
+        ex_style |= WS_EX_TOPMOST
+    if no_activate is None:
+        no_activate = always_on_top
+    if no_activate:
+        ex_style |= WS_EX_NOACTIVATE
 
     _SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style)
     insert_after = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST
@@ -257,6 +380,28 @@ def foreground_window() -> int:
     return (user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
 
 
+def external_window(hwnd: int) -> bool:
+    if not IS_WINDOWS or not hwnd:
+        return False
+    pid = wintypes.DWORD()
+    return bool(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value
+                and pid.value != os.getpid())
+
+
+def window_focus(hwnd: int) -> int:
+    """Return the observable native focused child, not an application field identifier."""
+    if not IS_WINDOWS or not hwnd:
+        return 0
+    thread_id = user32.GetWindowThreadProcessId(hwnd, None)
+    if not thread_id:
+        return 0
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)) or info.hwndActive != hwnd:
+        return 0
+    return info.hwndFocus or 0
+
+
 def clipboard_sequence() -> int:
     return user32.GetClipboardSequenceNumber() if IS_WINDOWS else 0
 
@@ -301,7 +446,7 @@ def send_post_key(post_key: str) -> bool:
 
 
 def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
-    """Read all text entries from Windows 10/11 Clipboard History (Win+V).
+    """Read permitted text already stored by Windows 10/11 Clipboard History (Win+V).
 
     Returns a list of ``(text, "HH:MM:SS")`` tuples ordered newest-first.
     Returns an empty list if not on Windows, WinRT is unavailable, or history is disabled.
@@ -330,6 +475,8 @@ def read_windows_clipboard_history(limit: int = 50) -> list[tuple[str, str]]:
             if len(entries) >= limit:
                 break
             try:
+                if any(item.content.contains(name) for name in (CLIPBOARD_EXCLUDE, *CLIPBOARD_RESTRICT_FLAGS)):
+                    continue
                 if not item.content.contains(StandardDataFormats.text):
                     continue
                 text = await item.content.get_text_async()

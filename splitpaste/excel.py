@@ -2,13 +2,23 @@
 
 import csv
 import re
+from dataclasses import dataclass
 from io import StringIO
+from pathlib import PureWindowsPath
 
 from PySide6.QtCore import QAbstractTableModel, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from splitpaste import win_input
+
+OVERWRITE_NOTICE = "松开将覆盖目标；空单元格会清空目标格，可能无法撤销。移出网格再松开可取消。"
+PREVIEW_NOTICE = "松开时先预览目标；空单元格会清空目标格，写入可能无法撤销。移出网格可取消。"
+
+
+MAX_GRID_CELLS = 25000
+MAX_GRID_ROWS = 2000
+MAX_GRID_COLUMNS = 256
 
 _NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
 
@@ -23,8 +33,17 @@ def is_excel_copy() -> bool:
 
 def parse_cells(text: str) -> list[list[str]]:
     # Excel quotes embedded tabs/newlines, doubles quotes and terminates the last row.
-    rows = list(csv.reader(StringIO(text, newline=""), delimiter="\t"))
-    width = max(1, max(map(len, rows), default=0))
+    rows = []
+    width = 1
+    try:
+        for row in csv.reader(StringIO(text, newline=""), delimiter="\t"):
+            width = max(width, len(row))
+            if (width > MAX_GRID_COLUMNS or len(rows) >= MAX_GRID_ROWS
+                    or (len(rows) + 1) * width > MAX_GRID_CELLS):
+                return []
+            rows.append(row)
+    except csv.Error:
+        return []
     for row in rows:
         row.extend([""] * (width - len(row)))
     return rows
@@ -87,15 +106,17 @@ class GridHeader(QHeaderView):
 
 class ExcelGrid(QTableView):
     selected_cells = Signal(object)
+    selection_hint = Signal(str)
 
-    def __init__(self, rows, colors, parent):
+    def __init__(self, rows, colors, parent, *, preview=False):
         super().__init__(parent)
         self.setModel(CellModel(rows, self))
         self.setFocusPolicy(Qt.NoFocus)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.ContiguousSelection)
         self.setWordWrap(False)
-        self.setToolTip("在 Excel 点选目标起始格，再单击或拖选。移出网格松开可取消。")
+        self._notice = PREVIEW_NOTICE if preview else OVERWRITE_NOTICE
+        self.setToolTip("先在 Excel 点选目标起始格。 " + self._notice)
         self.setMouseTracking(True)
         self.setAlternatingRowColors(True)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -164,6 +185,7 @@ class ExcelGrid(QTableView):
                 self._anchor = index
                 self._target = win_input.foreground_window()
                 self.clearSelection()
+                self.selection_hint.emit(self._notice)
                 super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -214,17 +236,62 @@ def _excel_window(hwnd):
         ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])(ptr)
 
 
-def paste_cells(rows: list[list[str]], hwnd: int) -> str:
-    if not hwnd or not win_input.IS_WINDOWS:
+@dataclass(frozen=True)
+class PastePreview:
+    hwnd: int
+    workbook: str
+    sheet: str
+    first: str
+    last: str
+    empty_count: int
+
+    @property
+    def label(self) -> str:
+        book = PureWindowsPath(self.workbook).name or self.workbook
+        return (f"工作簿「{book}」· 工作表「{self.sheet}」· {self.first}:{self.last}"
+                f" · {self.empty_count} 个空单元格将清空目标")
+
+
+def _target_range(window, rows):
+    cell = window.ActiveCell
+    height, width = len(rows), len(rows[0])
+    last = f"{column_name(cell.Column + width - 1)}{cell.Row + height - 1}"
+    return cell, cell.Worksheet.Range(cell.Address, last), last
+
+
+def _preview_details(hwnd, cell, last, rows) -> PastePreview:
+    sheet = cell.Worksheet
+    return PastePreview(hwnd, str(sheet.Parent.FullName), str(sheet.Name), str(cell.Address), last,
+                        sum(not value for row in rows for value in row))
+
+
+def preview_cells(rows: list[list[str]], hwnd: int) -> PastePreview | str:
+    if not rows or not rows[0] or not hwnd or not win_input.IS_WINDOWS:
+        return "请先在 Excel 中选择目标单元格"
+    try:
+        if hwnd != win_input.foreground_window():
+            return "目标窗口已改变，已取消"
+        window = _excel_window(hwnd)
+        if window is None:
+            return "请先在 Excel 中选择目标单元格"
+        cell, target, last = _target_range(window, rows)
+        if target.MergeCells is not False:
+            return "目标包含合并单元格，已取消"
+        return _preview_details(hwnd, cell, last, rows)
+    except Exception:
+        return "无法预览 Excel 目标，请检查编辑状态和选区"
+
+
+def paste_cells(rows: list[list[str]], hwnd: int, *, expected: PastePreview | None = None) -> str:
+    if not rows or not rows[0] or not hwnd or not win_input.IS_WINDOWS:
         return "请先在 Excel 中选择目标单元格"
     try:
         window = _excel_window(hwnd)
         if window is None:
             return "请先在 Excel 中选择目标单元格"
-        cell = window.ActiveCell
-        height, width = len(rows), len(rows[0])
-        last = f"{column_name(cell.Column + width - 1)}{cell.Row + height - 1}"
-        target = cell.Worksheet.Range(cell.Address, last)
+        cell, target, last = _target_range(window, rows)
+        if expected is not None and _preview_details(hwnd, cell, last, rows) != expected:
+            return "工作簿、工作表或目标单元格已改变，未写入"
         if target.MergeCells is not False:
             return "目标包含合并单元格，已取消"
         # Use literal display text, including leading zeroes and formula-like strings.
@@ -232,6 +299,6 @@ def paste_cells(rows: list[list[str]], hwnd: int) -> str:
         if hwnd != win_input.foreground_window():
             return "目标窗口已改变，已取消"
         target.Value2 = values
-        return f"已写入 Excel · {height} 行 × {width} 列"
+        return f"已写入 Excel · {len(rows)} 行 × {len(rows[0])} 列"
     except Exception:
         return "Excel 写入失败，请检查编辑状态、保护和选区"

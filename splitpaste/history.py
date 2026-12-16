@@ -24,16 +24,42 @@ class HistoryEntry:
     pasted_indices: set[int] = field(default_factory=set)
     excel: bool = False
     media: Media | None = None
+    ocr_text: str = ""
+    ocr_status: str = ""  # "" | "pending" | "done" | "empty" | "error"
+    ocr_error: str = ""
+    _split_cache_key: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _split_cache: list[str] | None = field(default=None, init=False, repr=False, compare=False)
+    _grid_source: str | None = field(default=None, init=False, repr=False, compare=False)
+    _grid_rows: list[list[str]] = field(default_factory=list, init=False, repr=False, compare=False)
+
+    def grid_rows(self, options: SplitOptions) -> list[list[str]]:
+        if not self.excel or len(self.raw_text) > options.text_limit:
+            return []
+        if self._grid_source != self.raw_text:
+            from splitpaste.excel import parse_cells
+
+            self._grid_rows = parse_cells(self.raw_text)
+            self._grid_source = self.raw_text
+        return self._grid_rows
 
     def use_grid(self, options: SplitOptions) -> bool:
-        return self.excel and len(self.raw_text) <= options.text_limit
+        return bool(self.grid_rows(options))
 
     def split_items(self, options: SplitOptions) -> list[str] | None:
-        if self.use_grid(options):
-            return []
+        if self.excel:
+            return [] if self.use_grid(options) else None
+        key = (options, self.raw_text, self.ocr_text, id(self.media))
+        if self._split_cache_key == key:
+            return self._split_cache
         if self.media:
-            return [self.media.label]
-        return try_split_text(self.raw_text, options)
+            result = [self.media.label]
+            if self.media.image is not None and self.ocr_text:
+                ocr_items = try_split_text(self.ocr_text, options)
+                result = None if ocr_items is None else [self.media.label, *ocr_items]
+        else:
+            result = try_split_text(self.raw_text, options)
+        self._split_cache_key, self._split_cache = key, result
+        return result
 
 
 class ClipboardHistory:
@@ -42,8 +68,10 @@ class ClipboardHistory:
     def __init__(self, max_entries: int = 50) -> None:
         self.max_entries = max(1, int(max_entries))
         self.entries: list[HistoryEntry] = []
+        self._by_id: dict[str, HistoryEntry] = {}
 
-    def add(self, text: str, created_at: str | None = None, *, excel: bool = False, media: Media | None = None) -> HistoryEntry | None:
+    def add(self, text: str, created_at: str | None = None, *, excel: bool = False,
+            media: Media | None = None, reset_progress: bool = True) -> HistoryEntry | None:
         """Insert *text* at the top of history.
 
         If an identical raw_text already exists, move it to the top and refresh its timestamp.
@@ -56,7 +84,9 @@ class ClipboardHistory:
             if existing.raw_text == text and existing.excel == excel and existing.media == media:
                 entry = self.entries.pop(idx)
                 entry.created_at = time_str
-                entry.collapsed = False
+                if reset_progress:
+                    entry.collapsed = False
+                    entry.pasted_indices.clear()
                 self.entries.insert(0, entry)
                 return entry
 
@@ -69,7 +99,7 @@ class ClipboardHistory:
         """Merge newest-first ``(text, timestamp)`` items from OS clipboard history."""
         added = 0
         for text, ts in reversed(items):
-            if self.add(text, created_at=ts) is not None:
+            if self.add(text, created_at=ts, reset_progress=False) is not None:
                 added += 1
         return added
 
@@ -77,21 +107,20 @@ class ClipboardHistory:
         for idx, entry in enumerate(self.entries):
             if entry.entry_id == entry_id:
                 self.entries.pop(idx)
+                self._by_id.pop(entry_id, None)
                 return True
         return False
 
     def clear(self) -> None:
         self.entries.clear()
+        self._by_id.clear()
 
     def reset_pasted(self) -> None:
         for entry in self.entries:
             entry.pasted_indices.clear()
 
     def get(self, entry_id: str) -> HistoryEntry | None:
-        for entry in self.entries:
-            if entry.entry_id == entry_id:
-                return entry
-        return None
+        return self._by_id.get(entry_id)
 
     def set_max_entries(self, max_entries: int) -> None:
         self.max_entries = max(1, int(max_entries))
@@ -109,6 +138,7 @@ class ClipboardHistory:
                     self.entries.remove(entry)
                 else:
                     used += size
+        self._by_id = {entry.entry_id: entry for entry in self.entries}
 
     def save(self, path: Path | None = None) -> None:
         target = path or get_app_data_dir() / "history.json"
@@ -122,7 +152,15 @@ class ClipboardHistory:
             }
             for e in self.entries[: self.max_entries] if e.media is None
         ]
-        write_json(target, payload)
+        if payload:
+            write_json(target, payload)
+        else:
+            self.clear_saved(target)
+
+    @staticmethod
+    def clear_saved(path: Path | None = None) -> None:
+        target = path or get_app_data_dir() / "history.json"
+        target.unlink(missing_ok=True)
 
     def load(self, path: Path | None = None) -> None:
         target = path or get_app_data_dir() / "history.json"
@@ -133,6 +171,7 @@ class ClipboardHistory:
             if not isinstance(raw, list):
                 return
             loaded: list[HistoryEntry] = []
+            seen_ids = set()
             for item in raw:
                 if not isinstance(item, dict):
                     continue
@@ -140,15 +179,20 @@ class ClipboardHistory:
                 excel = item.get("excel") is True
                 if not isinstance(text, str) or not text or (not excel and text.isspace()):
                     continue
+                entry_id = str(item.get("entry_id") or uuid.uuid4().hex[:10])
+                if entry_id in seen_ids:
+                    entry_id = uuid.uuid4().hex[:10]
+                seen_ids.add(entry_id)
                 loaded.append(
                     HistoryEntry(
                         raw_text=text,
                         excel=excel,
-                        entry_id=str(item.get("entry_id") or uuid.uuid4().hex[:10]),
+                        entry_id=entry_id,
                         created_at=str(item.get("created_at") or ""),
                         collapsed=bool(item.get("collapsed", False)),
                     )
                 )
             self.entries = loaded[: self.max_entries]
+            self.trim()
         except Exception:
             pass

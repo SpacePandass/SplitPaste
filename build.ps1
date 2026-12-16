@@ -3,7 +3,9 @@
 
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot "dist"),
-    [string]$PythonExe = "python"
+    [string]$PythonExe = "python",
+    [string]$ReleaseZip,
+    [string]$WorkDir = (Join-Path $PSScriptRoot "build")
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,43 +19,19 @@ if (Test-Path $CondaLibBin) {
 
 Write-Host "Building SplitPaste.exe using $PythonExe ..." -ForegroundColor Cyan
 
-$IconPath = Join-Path $PSScriptRoot "assets\SplitPaste.ico"
-$EntryScript = Join-Path $PSScriptRoot "main.py"
+$SpecFile = Join-Path $PSScriptRoot "SplitPaste.release.spec"
+if (-not (Test-Path -LiteralPath $SpecFile -PathType Leaf)) { throw "Missing tracked release spec" }
+if ($ReleaseZip -and [IO.Path]::GetExtension($ReleaseZip) -ne ".zip") { throw "Use a .zip release path" }
+if ($ReleaseZip -and (Test-Path -LiteralPath $ReleaseZip)) { throw "Release ZIP already exists" }
 
 $BuildArgs = @(
     "-m", "PyInstaller",
     "--distpath", $OutputDir,
+    "--workpath", $WorkDir,
     "--noconfirm",
     "--clean",
-    "--noconsole",
-    "--onefile",
-    "--name", "SplitPaste",
-    "--version-file", (Join-Path $PSScriptRoot "assets\version.txt"),
-    "--add-data", "$(Join-Path $PSScriptRoot 'README.md');.",
-    "--add-data", "$(Join-Path $PSScriptRoot 'assets\jade-coast.json');assets",
-    "--collect-submodules", "winrt",
-    "--exclude-module", "PySide6.QtQml",
-    "--exclude-module", "PySide6.QtQuick",
-    "--exclude-module", "PySide6.QtQuickWidgets",
-    "--exclude-module", "PySide6.QtSql",
-    "--exclude-module", "PySide6.QtTest",
-    "--exclude-module", "PySide6.QtOpenGL",
-    "--exclude-module", "PySide6.QtOpenGLWidgets",
-    "--exclude-module", "PySide6.QtSvg",
-    "--exclude-module", "PySide6.QtSvgWidgets",
-    "--exclude-module", "PySide6.QtDBus",
-    "--exclude-module", "PySide6.QtXml",
-    "--exclude-module", "PySide6.QtPrintSupport",
-    "--exclude-module", "PySide6.QtMultimedia",
-    "--exclude-module", "tkinter",
-    "--exclude-module", "pytest"
+    $SpecFile
 )
-
-if (Test-Path $IconPath) {
-    $BuildArgs += @("--icon", $IconPath)
-}
-
-$BuildArgs += $EntryScript
 
 & $PythonExe @BuildArgs
 if ($LASTEXITCODE -ne 0) {
@@ -61,5 +39,15 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $OutExe = Join-Path $OutputDir "SplitPaste.exe"
-$SizeMB = [math]::Round((Get-Item $OutExe).Length / 1MB, 2)
+$SizeMB = [math]::Round((Get-Item -LiteralPath $OutExe).Length / 1MB, 2)
 Write-Host "Build succeeded: $OutExe ($SizeMB MB)" -ForegroundColor Green
+
+if ($ReleaseZip) {
+    $releaseFiles = @($OutExe, (Join-Path $PSScriptRoot "LICENSE"), (Join-Path $PSScriptRoot "README.md"))
+    $zipParent = Split-Path -Parent $ReleaseZip
+    if ($zipParent -and -not (Test-Path -LiteralPath $zipParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $zipParent | Out-Null
+    }
+    Compress-Archive -LiteralPath $releaseFiles -DestinationPath $ReleaseZip
+    Write-Host "Release archive (3 allowlisted files): $ReleaseZip" -ForegroundColor Green
+}

@@ -10,6 +10,18 @@ from splitpaste.styles import get_stylesheet
 from splitpaste.win_input import MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
 
 
+def test_release_version_matches_windows_executable_metadata():
+    from splitpaste import __version__
+
+    version = Path(__file__).parents[1] / "assets" / "version.txt"
+    source = version.read_text(encoding="utf-8")
+    win_tuple = tuple(int(piece) for piece in __version__.split(".")) + (0,)
+    assert f"filevers={win_tuple}" in source
+    assert f"prodvers={win_tuple}" in source
+    assert f"StringStruct('FileVersion', '{__version__}')" in source
+    assert f"StringStruct('ProductVersion', '{__version__}')" in source
+
+
 def test_config_save_and_load_roundtrip(tmp_path: Path):
     cfg_file = tmp_path / "settings.json"
     cfg = AppConfig(
@@ -117,3 +129,17 @@ def test_legacy_delimiters_and_limits():
     assert len(split_text(",".join(["a"] * 300))) == 300
     dense = ",".join(["a"] * 301)
     assert split_text(dense) == [dense]
+
+
+
+def test_excel_preview_defaults_only_for_new_users(tmp_path):
+    config = tmp_path / "settings.json"
+    assert load_config(config).excel_preview
+    config.write_text('{"post_key":"tab"}', encoding="utf-8")
+    assert not load_config(config).excel_preview
+    config.write_text('{"excel_preview":true}', encoding="utf-8")
+    assert load_config(config).excel_preview
+    save_config(AppConfig(excel_preview=False, edge_click_to_open=True), config)
+    existing = load_config(config)
+    assert not existing.excel_preview
+    assert existing.edge_click_to_open
