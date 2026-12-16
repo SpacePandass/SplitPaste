@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QSize,
     QPropertyAnimation,
     Qt,
+    QThreadPool,
     QTimer,
     Signal,
 )
@@ -45,7 +46,8 @@ from PySide6.QtWidgets import (
 from splitpaste.config import AppConfig, load_config, save_config
 from splitpaste.storage import get_app_data_dir, migrate_legacy_data
 from splitpaste.themes import reload_themes
-from splitpaste import excel
+from splitpaste import excel, ocr
+from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
 from splitpaste.history import ClipboardHistory, HistoryEntry
 from splitpaste.paste_queue import PasteJob, PasteQueue
@@ -170,6 +172,8 @@ class SplitPasteWindow(QWidget):
         self._anim_group: QParallelAnimationGroup | None = None
         self._is_exiting = False
         self._rest_pos: QPoint | None = None
+        self._ocr_pool = QThreadPool(self)
+        self._ocr_pool.setMaxThreadCount(1)
 
         self._setup_window_flags()
         self._build_ui()
@@ -482,7 +486,8 @@ class SplitPasteWindow(QWidget):
         try:
             save_config(self._config)
             self._storage_errors.discard("设置")
-        except OSError:
+        except OSError as exc:
+            get_logger(__name__).error("Failed to save config: %s", exc)
             self._storage_errors.add("设置")
             self._set_status("")
 
@@ -491,7 +496,8 @@ class SplitPasteWindow(QWidget):
             try:
                 self._history.save()
                 self._storage_errors.discard("历史")
-            except OSError:
+            except OSError as exc:
+                get_logger(__name__).error("Failed to save history: %s", exc)
                 self._storage_errors.add("历史")
                 self._set_status("")
 
@@ -588,6 +594,7 @@ class SplitPasteWindow(QWidget):
                 failed.append(shortcut)
         if failed:
             self._hotkey_error = "热键不可用 " + "、".join(failed)
+            get_logger(__name__).error("Failed to register global hotkeys: %s", ", ".join(failed))
             self._set_status("")
 
     def _unregister_hotkeys(self) -> None:
@@ -673,7 +680,9 @@ class SplitPasteWindow(QWidget):
         if current_text:
             first = self._history.entries[0] if self._history.entries else None
             if not first or first.raw_text != current_text or first.excel != source or first.media != media:
-                self._history.add(current_text, excel=source, media=media)
+                entry = self._history.add(current_text, excel=source, media=media)
+                if entry and entry.media and entry.media.image is not None and self._config.ocr_engine != "off":
+                    self._start_image_ocr(entry)
 
         if self._history.entries:
             self._next_target = None
@@ -709,12 +718,28 @@ class SplitPasteWindow(QWidget):
         if entry is None:
             return None
 
+        ocr_started = False
+        if (
+            entry.media
+            and entry.media.image is not None
+            and self._config.ocr_engine != "off"
+            and entry.ocr_status == ""
+        ):
+            self._start_image_ocr(entry)
+            ocr_started = True
+
         self._next_target = None
         self._rebuild_history_view()
         self.scroll_area.verticalScrollBar().setValue(0)
         self._save_history_if_enabled()
         if entry.media:
-            self._set_status("已收录 · 点击粘贴，仅本次会话可用")
+            if ocr_started:
+                self._set_status("已收录图片 · 正在识别文字…")
+            elif entry.ocr_text:
+                ocr_count = sum(key[0] == entry.entry_id and key[1] > 0 for key in self._flat_targets)
+                self._set_status(f"已收录图片（已识别 {ocr_count} 项）")
+            else:
+                self._set_status("已收录 · 点击粘贴，仅本次会话可用")
             return entry
         if entry.entry_id in self._raw_ids:
             self._set_status(f"已保留原文 · {len(text):,} 字符，点击整段粘贴")
@@ -725,6 +750,64 @@ class SplitPasteWindow(QWidget):
         count = sum(key[0] == entry.entry_id for key in self._flat_targets)
         self._set_status(f"已收录（拆出 {count} 项，共 {len(self._history.entries)} 条历史）")
         return entry
+
+    def _start_image_ocr(self, entry: HistoryEntry) -> None:
+        if not entry.media or entry.media.image is None or entry.ocr_status == "pending":
+            return
+        engine = self._config.ocr_engine if self._config.ocr_engine != "off" else "windows"
+        entry.ocr_status = "pending"
+        entry.ocr_error = ""
+        task = ocr.OcrTask(
+            entry.entry_id,
+            entry.media.image,
+            engine=engine,
+            recognizer=ocr.recognize_image,
+        )
+        task.signals.finished.connect(self._on_ocr_finished)
+        self._ocr_pool.start(task)
+
+    def _trigger_image_ocr(self, entry_id: str) -> None:
+        entry = self._history.get(entry_id)
+        if entry is None or not entry.media or entry.media.image is None:
+            return
+        self._start_image_ocr(entry)
+        self._rebuild_history_view()
+        self._set_status("正在识别图片中的文字…")
+
+    def _on_ocr_finished(self, entry_id: str, outcome: ocr.OcrOutcome) -> None:
+        if self._is_exiting:
+            return
+        entry = self._history.get(entry_id)
+        if entry is None:
+            return
+        if outcome.error:
+            entry.ocr_status = "error"
+            entry.ocr_error = outcome.error
+            get_logger(__name__).error("Image OCR failed (%s): %s", self._config.ocr_engine, outcome.error)
+            self._rebuild_history_view()
+            self._set_status(f"图片已收录 · {outcome.error}")
+            return
+        if not outcome.text.strip():
+            entry.ocr_status = "empty"
+            self._rebuild_history_view()
+            self._set_status("图片已收录 · 未识别到文字，点击图片可粘贴")
+            return
+
+        entry.ocr_text = outcome.text
+        entry.ocr_status = "done"
+        self._rebuild_history_view()
+        if (
+            not self._queue.jobs
+            and self._next_target in (None, (entry.entry_id, 0))
+            and (entry.entry_id, 1) in self._target_texts
+        ):
+            self._next_target = (entry.entry_id, 1)
+            self._refresh_card_states()
+        if entry.entry_id in self._raw_ids:
+            self._set_status(f"图片已识别 · 保留原文 {len(entry.ocr_text):,} 字符")
+        else:
+            ocr_count = sum(key[0] == entry.entry_id and key[1] > 0 for key in self._flat_targets)
+            self._set_status(f"图片已识别（拆出 {ocr_count} 项，点击条目即可粘贴）")
 
     def _refresh_delimiters(self) -> None:
         container = QWidget()
@@ -800,7 +883,7 @@ class SplitPasteWindow(QWidget):
             items = entry.split_items(opts)
             if items is None:
                 self._raw_ids.add(entry.entry_id)
-                items = [entry.raw_text]
+                items = [entry.media.label, entry.ocr_text] if (entry.media and entry.ocr_text) else [entry.raw_text]
             if not items and not entry.excel:
                 continue
             entry_items_list.append((entry, items))
@@ -834,8 +917,23 @@ class SplitPasteWindow(QWidget):
             rows = excel.parse_cells(entry.raw_text) if entry.use_grid(opts) else None
             summary = f"Excel · {len(rows)} 行 × {len(rows[0])} 列" if rows else f"{len(items)} 项"
             if entry.media:
-                summary = "图片" if entry.media.image is not None else f"文件 · {len(entry.media.paths)} 项"
-            if entry.entry_id in self._raw_ids:
+                if entry.media.image is not None:
+                    if entry.ocr_status == "pending":
+                        summary = "图片 · 识别中…"
+                    elif entry.ocr_status == "done":
+                        if entry.entry_id in self._raw_ids:
+                            summary = f"图片 · 原文 {len(entry.ocr_text):,} 字符"
+                        else:
+                            summary = f"图片 · 识别 {max(0, len(items) - 1)} 项"
+                    elif entry.ocr_status == "empty":
+                        summary = "图片 · 无文字"
+                    elif entry.ocr_status == "error":
+                        summary = "图片 · 识别失败"
+                    else:
+                        summary = "图片"
+                else:
+                    summary = f"文件 · {len(entry.media.paths)} 项"
+            elif entry.entry_id in self._raw_ids:
                 summary = f"原文 · {len(entry.raw_text):,} 字符"
             header_text = time_part + summary
             if entry.collapsed:
@@ -852,11 +950,24 @@ class SplitPasteWindow(QWidget):
             toggle_btn.clicked.connect(lambda _c, eid=entry.entry_id: self._toggle_group_collapsed(eid))
             hdr_row.addWidget(toggle_btn, stretch=1)
 
+            if (
+                entry.media
+                and entry.media.image is not None
+                and self._config.ocr_engine != "off"
+                and entry.ocr_status in ("", "error")
+            ):
+                ocr_btn = QPushButton("识别文字", group_frame)
+                ocr_btn.setObjectName("GroupToggleBtn")
+                ocr_btn.setFocusPolicy(Qt.NoFocus)
+                ocr_btn.setToolTip(entry.ocr_error or "识别此图片中的文字并拆分")
+                ocr_btn.clicked.connect(lambda _, eid=entry.entry_id: self._trigger_image_ocr(eid))
+                hdr_row.addWidget(ocr_btn)
             if entry.entry_id in self._raw_ids:
+                raw_source = entry.ocr_text if entry.media else entry.raw_text
                 view_btn = QPushButton("查看原文", group_frame)
                 view_btn.setObjectName("GroupToggleBtn")
                 view_btn.setFocusPolicy(Qt.NoFocus)
-                view_btn.clicked.connect(lambda _, raw=entry.raw_text: self._view_raw(raw))
+                view_btn.clicked.connect(lambda _, raw=raw_source: self._view_raw(raw))
                 hdr_row.addWidget(view_btn)
             del_btn = QPushButton("×", group_frame)
             del_btn.setObjectName("GroupDeleteBtn")
@@ -875,8 +986,9 @@ class SplitPasteWindow(QWidget):
                 for idx, item_text in enumerate(items):
                     key = (entry.entry_id, idx)
                     state = self._state_for_target(key)
+                    card_media = entry.media if (entry.media and idx == 0) else None
                     card = ItemCardButton(entry.entry_id, idx, item_text, state, self._card_icons,
-                                          group_frame, entry.media)
+                                          group_frame, card_media)
                     card.clicked.connect(
                         lambda _c, eid=entry.entry_id, i=idx: self.paste_target(eid, i)
                     )
@@ -999,8 +1111,9 @@ class SplitPasteWindow(QWidget):
         if self._settings_dialog or self._is_exiting or not hwnd or hwnd == int(self.winId()):
             self._set_status("请先选择目标窗口")
             return
-        job = PasteJob(key, text, hwnd, "none" if entry.media else self._config.post_key,
-                       self._config.click_delay_ms, self._config.paste_delay_ms, entry.media)
+        item_media = entry.media if (entry.media and item_index == 0) else None
+        job = PasteJob(key, text, hwnd, "none" if item_media else self._config.post_key,
+                       self._config.click_delay_ms, self._config.paste_delay_ms, item_media)
         self._queue.enqueue(job)
         if self._queue.jobs:
             self._advance_next_target(job.key)
@@ -1295,6 +1408,9 @@ class SplitPasteWindow(QWidget):
             self._animate_hide()
 
     def _finalize_quit(self) -> None:
+        self._ocr_pool.clear()
+        self._ocr_pool.waitForDone(1500)
+        ocr.shutdown_ocr_engines()
         self._unregister_hotkeys()
         self.tray_icon.hide()
         QApplication.quit()
@@ -1341,9 +1457,8 @@ class SplitPasteWindow(QWidget):
 
 
 def _startup_error(stage: str, detail: str) -> None:
+    get_logger(__name__).error("Startup error [%s]: %s", stage, detail)
     message = f"{datetime.now().isoformat(timespec='seconds')} {stage}: {detail}"
-    if sys.stderr:
-        print(message, file=sys.stderr)
     try:
         path = get_app_data_dir() / "startup.log"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1355,6 +1470,8 @@ def _startup_error(stage: str, detail: str) -> None:
 
 def run() -> int:
     """Launch the SplitPaste desktop application."""
+    setup_error_logging()
+    install_exception_hooks()
     set_app_user_model_id("SplitPaste.App")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)

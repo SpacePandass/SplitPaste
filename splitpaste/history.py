@@ -24,6 +24,9 @@ class HistoryEntry:
     pasted_indices: set[int] = field(default_factory=set)
     excel: bool = False
     media: Media | None = None
+    ocr_text: str = ""
+    ocr_status: str = ""  # "" | "pending" | "done" | "empty" | "error"
+    ocr_error: str = ""
 
     def use_grid(self, options: SplitOptions) -> bool:
         return self.excel and len(self.raw_text) <= options.text_limit
@@ -32,6 +35,11 @@ class HistoryEntry:
         if self.use_grid(options):
             return []
         if self.media:
+            if self.media.image is not None and self.ocr_text:
+                ocr_items = try_split_text(self.ocr_text, options)
+                if ocr_items is None:
+                    return None
+                return [self.media.label, *ocr_items]
             return [self.media.label]
         return try_split_text(self.raw_text, options)
 

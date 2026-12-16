@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPainter
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPlainTextEdit,
+    QProgressBar,
     QTextBrowser,
     QMessageBox,
     QPushButton,
@@ -34,6 +37,16 @@ from PySide6.QtWidgets import (
 
 from splitpaste.config import AppConfig
 from splitpaste.icons import glyph
+from splitpaste.logging_setup import get_log_dir, get_logger
+from splitpaste.ocr import shutdown_ocr_engines
+from splitpaste.ocr_pack import (
+    OcrPackDownloadWorker,
+    RAPIDOCR_DOWNLOAD_MIRRORS,
+    RAPIDOCR_PACK_URL,
+    get_ocr_dir,
+    is_rapidocr_installed,
+    remove_rapidocr_pack,
+)
 from splitpaste.storage import get_app_data_dir
 from splitpaste.styles import get_stylesheet
 from splitpaste.themes import THEMES, import_theme, palette, reload_themes
@@ -84,12 +97,16 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._initial_config = replace(config)
         self._result_config = replace(config)
+        self._ocr_worker: OcrPackDownloadWorker | None = None
+        self._ocr_auto_enable_after_download = False
+        self._last_ocr_engine = "off"
+        self._syncing_ocr = False
 
         self.setObjectName("SettingsDialog")
         self.setWindowTitle("SplitPaste 设置")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.setMinimumWidth(470)
-        self.resize(530, 556)
+        self.setMinimumWidth(500)
+        self.resize(560, 620)
 
         self._build_ui()
         self._load_values(self._initial_config)
@@ -150,6 +167,18 @@ class SettingsDialog(QDialog):
         self.close_action_combo.addItem("直接退出程序", "exit")
         form_general.addRow("关闭按钮动作：", self.close_action_combo)
 
+        log_row = QHBoxLayout()
+        self.log_folder_btn = QPushButton("打开日志目录")
+        self.log_folder_btn.setObjectName("SecondaryActionBtn")
+        self.log_folder_btn.setToolTip("打开用户目录中的错误日志文件夹（仅记录 error 级别日志）")
+        self.log_folder_btn.clicked.connect(self._open_log_folder)
+        log_row.addWidget(self.log_folder_btn)
+        log_hint = QLabel("仅记录错误日志")
+        log_hint.setObjectName("HintText")
+        log_row.addWidget(log_hint)
+        log_row.addStretch()
+        form_general.addRow("错误日志：", log_row)
+
         self.tabs.addTab(tab_general, "外观与窗口")
 
         # --- Tab 2: Splitting ---
@@ -204,6 +233,54 @@ class SettingsDialog(QDialog):
 
         self.chk_auto_listen = ThemeCheckBox("自动监听系统剪贴板并实时拆分")
         form_split.addRow("", self.chk_auto_listen)
+
+        self.ocr_engine_combo = ThemeComboBox()
+        self.ocr_engine_combo.addItem("关闭", "off")
+        self.ocr_engine_combo.addItem("高精度识别（需下载资源包）", "rapidocr")
+        self.ocr_engine_combo.addItem("系统自带识别（轻量）", "windows")
+        self.ocr_engine_combo.setToolTip("默认关闭；选择任意识别模式后，每次复制图片都会自动识别文字并拆分")
+        self.ocr_engine_combo.currentIndexChanged.connect(self._on_ocr_engine_changed)
+        form_split.addRow("图片文字识别：", self.ocr_engine_combo)
+
+        ocr_pack_box = QVBoxLayout()
+        ocr_pack_box.setSpacing(6)
+        self.ocr_pack_status = QLabel()
+        self.ocr_pack_status.setObjectName("HintText")
+        self.ocr_pack_status.setWordWrap(True)
+        ocr_pack_box.addWidget(self.ocr_pack_status)
+
+        self.ocr_progress_bar = QProgressBar()
+        self.ocr_progress_bar.setFixedHeight(14)
+        self.ocr_progress_bar.setTextVisible(False)
+        self.ocr_progress_bar.setVisible(False)
+        ocr_pack_box.addWidget(self.ocr_progress_bar)
+
+        ocr_btn_row = QHBoxLayout()
+        ocr_btn_row.setSpacing(6)
+        self.ocr_download_btn = QPushButton("下载资源包")
+        self.ocr_download_btn.setObjectName("SecondaryActionBtn")
+        self.ocr_download_btn.clicked.connect(self._on_ocr_download_clicked)
+        ocr_btn_row.addWidget(self.ocr_download_btn)
+
+        self.ocr_import_btn = QPushButton("手动导入…")
+        self.ocr_import_btn.setObjectName("SecondaryActionBtn")
+        self.ocr_import_btn.setToolTip("手动选择已下载的 .7z 或 .zip 资源包导入到用户目录")
+        self.ocr_import_btn.clicked.connect(self._import_ocr_pack)
+        ocr_btn_row.addWidget(self.ocr_import_btn)
+
+        self.ocr_folder_btn = QPushButton("打开目录")
+        self.ocr_folder_btn.setObjectName("SecondaryActionBtn")
+        self.ocr_folder_btn.clicked.connect(self._open_ocr_folder)
+        ocr_btn_row.addWidget(self.ocr_folder_btn)
+
+        self.ocr_remove_btn = QPushButton("删除")
+        self.ocr_remove_btn.setObjectName("SecondaryActionBtn")
+        self.ocr_remove_btn.clicked.connect(self._remove_ocr_pack)
+        ocr_btn_row.addWidget(self.ocr_remove_btn)
+        ocr_btn_row.addStretch()
+        ocr_pack_box.addLayout(ocr_btn_row)
+        form_split.addRow("识别资源包：", ocr_pack_box)
+
         self.chk_import = ThemeCheckBox("启动时导入 Win+V 历史（需开启监听）")
         self.chk_import.setToolTip("已从本地清除的记录可能从系统历史重新导入")
         form_split.addRow("", self.chk_import)
@@ -319,6 +396,15 @@ class SettingsDialog(QDialog):
         self.chk_strip.setChecked(cfg.strip_items)
         self.chk_ignore_empty.setChecked(cfg.ignore_empty)
         self.chk_auto_listen.setChecked(cfg.auto_listen)
+        self._syncing_ocr = True
+        try:
+            engine = cfg.ocr_engine if cfg.ocr_engine in ("off", "rapidocr", "windows") else "off"
+            engine_idx = self.ocr_engine_combo.findData(engine)
+            self.ocr_engine_combo.setCurrentIndex(max(0, engine_idx))
+            self._last_ocr_engine = engine
+        finally:
+            self._syncing_ocr = False
+        self._refresh_ocr_pack_ui()
         self.max_history_spin.setValue(cfg.max_history)
         self.chk_persist_history.setChecked(cfg.persist_history)
 
@@ -445,6 +531,257 @@ class SettingsDialog(QDialog):
         self.hotkey_next_edit.setEnabled(enabled)
         self.hotkey_split_edit.setEnabled(enabled)
 
+    def _open_log_folder(self) -> None:
+        folder = get_log_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        except OSError as exc:
+            get_logger(__name__).error("Failed to open log folder %s: %s", folder, exc)
+        self._info_dialog("无法打开日志目录", str(folder), warning=True)
+
+    # --- OCR resource pack management ---
+
+    def _current_ocr_engine(self) -> str:
+        return str(self.ocr_engine_combo.currentData() or "off")
+
+    def _set_ocr_engine_value(self, engine: str) -> None:
+        self._syncing_ocr = True
+        try:
+            idx = self.ocr_engine_combo.findData(engine)
+            self.ocr_engine_combo.setCurrentIndex(max(0, idx))
+            self._last_ocr_engine = engine
+        finally:
+            self._syncing_ocr = False
+
+    def _refresh_ocr_pack_ui(self, status_override: str | None = None) -> None:
+        installed = is_rapidocr_installed()
+        busy = self._ocr_worker is not None and self._ocr_worker.isRunning()
+        if status_override is not None:
+            self.ocr_pack_status.setText(status_override)
+        elif installed:
+            self.ocr_pack_status.setText("已下载识别资源包（位于用户目录）")
+        else:
+            self.ocr_pack_status.setText("未下载（约 70 MB，保存到用户目录）")
+        self.ocr_download_btn.setText("取消下载" if busy else ("重新下载" if installed else "下载资源包"))
+        self.ocr_import_btn.setEnabled(not busy)
+        self.ocr_remove_btn.setEnabled(installed and not busy)
+        self.ocr_progress_bar.setVisible(busy)
+
+    def _on_ocr_engine_changed(self) -> None:
+        if self._syncing_ocr:
+            return
+        selected = self._current_ocr_engine()
+        if selected == "rapidocr" and not is_rapidocr_installed():
+            self._prompt_download_before_enable()
+        else:
+            self._last_ocr_engine = selected
+        self._refresh_ocr_pack_ui()
+
+    def _confirm_dialog(
+        self,
+        title: str,
+        text: str,
+        *,
+        yes_text: str = "是",
+        no_text: str = "否",
+    ) -> bool:
+        box = QMessageBox(self)
+        box.setObjectName("SettingsDialog")
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(text)
+        yes_btn = box.addButton(yes_text, QMessageBox.ButtonRole.YesRole)
+        no_btn = box.addButton(no_text, QMessageBox.ButtonRole.NoRole)
+        yes_btn.setObjectName("PrimaryActionBtn")
+        no_btn.setObjectName("SecondaryActionBtn")
+        yes_btn.setMinimumWidth(80)
+        no_btn.setMinimumWidth(80)
+        box.setDefaultButton(yes_btn)
+        box.setEscapeButton(no_btn)
+        box.exec()
+        return box.clickedButton() == yes_btn
+
+    def _info_dialog(self, title: str, text: str, *, warning: bool = False) -> None:
+        box = QMessageBox(self)
+        box.setObjectName("SettingsDialog")
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information)
+        box.setText(text)
+        ok_btn = box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+        ok_btn.setObjectName("PrimaryActionBtn")
+        ok_btn.setMinimumWidth(80)
+        box.setDefaultButton(ok_btn)
+        box.exec()
+
+    def _prompt_download_before_enable(self) -> None:
+        confirmed = self._confirm_dialog(
+            "需要先下载识别资源包",
+            "开启高精度图片识别前，需要先下载识别资源包到用户目录（约 70 MB）。\n\n是否立即开始下载？",
+            yes_text="是",
+            no_text="否",
+        )
+        fallback = self._last_ocr_engine if self._last_ocr_engine != "rapidocr" else "off"
+        self._set_ocr_engine_value(fallback)
+        if confirmed:
+            self._ocr_auto_enable_after_download = True
+            self._start_ocr_download()
+
+    def _on_ocr_download_clicked(self) -> None:
+        if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            self._ocr_worker.cancel()
+            self.ocr_download_btn.setEnabled(False)
+            self._refresh_ocr_pack_ui("正在取消下载…")
+            return
+        self._start_ocr_download()
+
+    def _start_ocr_download(self, archive_path: Path | None = None) -> None:
+        if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            return
+        shutdown_ocr_engines()
+        worker = OcrPackDownloadWorker(archive_path=archive_path, parent=self)
+        worker.progress.connect(self._on_ocr_pack_progress)
+        worker.finished_pack.connect(self._on_ocr_pack_finished)
+        self._ocr_worker = worker
+        self.ocr_progress_bar.setRange(0, 0)
+        self.ocr_download_btn.setEnabled(True)
+        self._refresh_ocr_pack_ui("正在准备下载资源包…" if archive_path is None else "正在解压本地资源包…")
+        worker.start()
+
+    def _on_ocr_pack_progress(self, done: int, total: int, message: str) -> None:
+        if total > 0:
+            self.ocr_progress_bar.setRange(0, 1000)
+            self.ocr_progress_bar.setValue(min(1000, int(done * 1000 / total)))
+        else:
+            self.ocr_progress_bar.setRange(0, 0)
+        self.ocr_pack_status.setText(message)
+
+    def _on_ocr_pack_finished(self, success: bool, message: str) -> None:
+        worker = self._ocr_worker
+        self._ocr_worker = None
+        if worker is not None:
+            worker.wait(1000)
+            worker.deleteLater()
+        self.ocr_download_btn.setEnabled(True)
+        auto_enable = self._ocr_auto_enable_after_download
+        self._ocr_auto_enable_after_download = False
+
+        if success:
+            if auto_enable:
+                self._set_ocr_engine_value("rapidocr")
+            self._refresh_ocr_pack_ui()
+            self._info_dialog("资源包就绪", message)
+            return
+
+        self._refresh_ocr_pack_ui()
+        if "已取消" not in message:
+            self._show_ocr_download_failed(message)
+
+    def _show_ocr_download_failed(self, reason: str) -> None:
+        mirror_url = RAPIDOCR_DOWNLOAD_MIRRORS[0][1]
+        dialog = QDialog(self)
+        dialog.setObjectName("SettingsDialog")
+        dialog.setWindowTitle("图片识别资源包下载失败")
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        dialog.resize(520, 340)
+
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+
+        intro = QLabel("自动下载未能完成，你可以复制下方地址用浏览器手动下载后，再点击「手动选择文件导入…」。")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        detail = QPlainTextEdit()
+        detail.setReadOnly(True)
+        detail.setPlainText(
+            f"失败原因：\n{reason}\n\n"
+            f"国内镜像下载地址：\n{mirror_url}\n\n"
+            f"GitHub 官方下载地址：\n{RAPIDOCR_PACK_URL}"
+        )
+        layout.addWidget(detail, stretch=1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        copy_btn = QPushButton("复制国内地址")
+        copy_btn.setObjectName("SecondaryActionBtn")
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(mirror_url))
+        actions.addWidget(copy_btn)
+
+        open_btn = QPushButton("浏览器下载")
+        open_btn.setObjectName("SecondaryActionBtn")
+        open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(mirror_url)))
+        actions.addWidget(open_btn)
+
+        actions.addStretch()
+
+        upload_btn = QPushButton("手动选择文件导入…")
+        upload_btn.setObjectName("PrimaryActionBtn")
+        upload_btn.clicked.connect(dialog.accept)
+        actions.addWidget(upload_btn)
+
+        close_btn = QPushButton("关闭")
+        close_btn.setObjectName("SecondaryActionBtn")
+        close_btn.clicked.connect(dialog.reject)
+        actions.addWidget(close_btn)
+        layout.addLayout(actions)
+
+        chosen_import = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if chosen_import:
+            self._import_ocr_pack()
+
+    def _import_ocr_pack(self) -> None:
+        if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 RapidOCR-json 资源包",
+            "",
+            "资源包 (*.7z *.zip);;所有文件 (*.*)",
+        )
+        if not filename:
+            return
+        self._ocr_auto_enable_after_download = True
+        self._start_ocr_download(archive_path=Path(filename))
+
+    def _open_ocr_folder(self) -> None:
+        folder = get_ocr_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                return
+        except OSError:
+            pass
+        QMessageBox.warning(self, "无法打开资源包目录", str(folder))
+
+    def _remove_ocr_pack(self) -> None:
+        if not is_rapidocr_installed():
+            return
+        if not self._confirm_dialog(
+            "删除识别资源包",
+            "确定删除用户目录中的高精度图片识别资源包吗？删除后可随时重新下载。",
+            yes_text="是",
+            no_text="否",
+        ):
+            return
+        shutdown_ocr_engines()
+        try:
+            remove_rapidocr_pack()
+        except OSError as exc:
+            self._info_dialog("删除失败", str(exc), warning=True)
+            return
+        if self._current_ocr_engine() == "rapidocr":
+            self._set_ocr_engine_value("off")
+        self._refresh_ocr_pack_ui()
+
+    def reject(self) -> None:
+        if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            self._ocr_worker.cancel()
+            self._ocr_worker.wait(1500)
+        super().reject()
+
     def _reset_defaults(self) -> None:
         defaults = AppConfig()
         self._load_values(defaults)
@@ -468,6 +805,20 @@ class SettingsDialog(QDialog):
                 self.tabs.setCurrentIndex(2)
                 return
 
+        if self._current_ocr_engine() == "rapidocr" and not is_rapidocr_installed():
+            self._info_dialog(
+                "未下载识别资源包",
+                "已选择高精度识别，但尚未下载资源包到用户目录。\n请先下载或手动导入资源包，或切换为系统自带识别 / 关闭。",
+                warning=True,
+            )
+            self.tabs.setCurrentIndex(1)
+            return
+
+        if self._ocr_worker is not None and self._ocr_worker.isRunning():
+            self._info_dialog("正在下载资源包", "请等待资源包下载完成或先取消下载后再保存。")
+            self.tabs.setCurrentIndex(1)
+            return
+
         self._add_delimiters()
         self._result_config = AppConfig(
             theme=str(self.theme_combo.currentData() or "light"),
@@ -490,6 +841,8 @@ class SettingsDialog(QDialog):
             strip_items=self.chk_strip.isChecked(),
             ignore_empty=self.chk_ignore_empty.isChecked(),
             auto_listen=self.chk_auto_listen.isChecked(),
+            ocr_engine=self._current_ocr_engine(),
+            ocr_clipboard_image=self._current_ocr_engine() != "off",
             max_history=self.max_history_spin.value(),
             persist_history=self.chk_persist_history.isChecked(),
             post_key=str(self.post_key_combo.currentData() or "tab"),
