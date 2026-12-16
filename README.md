@@ -9,7 +9,7 @@
 
 ## 下载 v0.2.2
 
-适用于 **Windows 10 / 11 x64**。下载 [SplitPaste-v0.2.2-Windows-x64.zip](https://github.com/SpacePandass/SplitPaste/releases/download/v0.2.2/SplitPaste-v0.2.2-Windows-x64.zip)，解压后双击 `SplitPaste.exe`，无需安装 Python。若正在运行旧版，请先从系统托盘退出。可在 [GitHub 正式发布页](https://github.com/SpacePandass/SplitPaste/releases/tag/v0.2.2) 查看发行说明，通过 [SHA256SUMS.txt](https://github.com/SpacePandass/SplitPaste/releases/download/v0.2.2/SHA256SUMS.txt) 核对下载文件。
+适用于 **Windows 10 / 11 x64**。直接下载 [SplitPaste-v0.2.2-Windows-x64.exe](https://github.com/SpacePandass/SplitPaste/releases/download/v0.2.2/SplitPaste-v0.2.2-Windows-x64.exe) 后双击运行，无需安装、解压或准备 Python。若正在运行旧版，请先从系统托盘退出。可在 [GitHub 正式发布页](https://github.com/SpacePandass/SplitPaste/releases/tag/v0.2.2) 查看发行说明，通过 [SHA256SUMS.txt](https://github.com/SpacePandass/SplitPaste/releases/download/v0.2.2/SHA256SUMS.txt) 核对 EXE。许可证在 Release 中单独提供。
 
 ### v0.2.2 改动
 
@@ -20,7 +20,7 @@
 
 ## 30 秒上手
 
-1. 运行 `SplitPaste.exe`。复制一行虚构资料，例如 `林小样, A-204, lin@example.test`，即可看到「林小样」「A-204」「lin@example.test」三张卡片。如果自动监听已关，点「读取」。
+1. 运行下载的 EXE。复制一行虚构资料，例如 `林小样, A-204, lin@example.test`，即可看到「林小样」「A-204」「lin@example.test」三张卡片。如果自动监听已关，点「读取」。
 2. 点进目标表单的第一个输入框，再点击卡片或按 `Ctrl+Alt+V`。顺序快捷键只处理当前批次的文本，组末停止，不会跳到旧历史。重新复制同样文本也会从头开始。旧组可点「设为当前」，折叠组不会被快捷键处理。
 3. ✓ 只是按键已发送或手动标记，不代表目标已录入。若界面要求核对，请检查原字段，再选「已填，继续」「仅补跳格」或「重发本项」。重复按顺序快捷键不会替你重发。
 
@@ -36,7 +36,7 @@
 
 **高精度 OCR**支持 [RapidOCR-json v0.2.0 的官方 `.7z` 资源包](https://github.com/hiroi-sora/RapidOCR-json/releases/tag/v0.2.0)。可在「设置 → 拆分与历史 → 下载资源包」在线安装，也可点「手动导入」选这个 `.7z`。真正离线需要提前备齐原版资源包和 [7-Zip 26.06 的 `7zr.exe`](https://www.7-zip.org/download.html)：把受校验的两个文件放在同一文件夹，在 SplitPaste 中选择 `.7z`，不用手动运行解压器。缺少匹配的本地解压器时，程序会尝试联网获取；无网络则可先使用系统识别。
 
-程序核对上游公布的两个 SHA-256，并在运行前重新校验安装目录里的全部文件。下载校验失败时会换下一个来源；若网络不稳定，可用同目录离线方式。当前不接受任意重新打包的 OCR ZIP。SplitPaste 的发布 ZIP 不附带 OCR 资源包或解压器；两种引擎都在本机识别，系统识别无需下载。
+程序核对上游公布的两个 SHA-256，并在运行前重新校验安装目录里的全部文件。下载校验失败时会换下一个来源；若网络不稳定，可用同目录离线方式。当前不接受任意重新打包的 OCR ZIP。SplitPaste 的发布 EXE 不附带 OCR 资源包或解压器；两种引擎都在本机识别，系统识别无需下载。
 
 ## 自定义拆分
 
@@ -114,7 +114,7 @@
 
 源码运行需要 Windows 和 Python 3.11+。在单独环境中安装 `python -m pip install -r requirements.txt` 后，使用 `python main.py` 启动。测试依赖需另装 `pytest`；完整的 Windows 集成测试会启用应用窗口或剪贴板，请在隔离的测试账户中运行。
 
-打包需额外安装 PyInstaller。用 `.\build.ps1 -ReleaseZip .\release\SplitPaste-v0.2.2-Windows-x64.zip` 构建；脚本使用已跟踪的 `SplitPaste.release.spec`，不依赖工作区里的旧 `SplitPaste.spec`。发布 ZIP 只包含新构建的 EXE、LICENSE 和 README，**不要打包整个 dist 或用户目录**。从分发包取出的 EXE 要与许可证与对应源代码一起提供。
+打包需额外安装 PyInstaller。使用 `.\build.ps1 -OutputDir .\release` 生成 `SplitPaste.exe`；脚本采用已跟踪的 `SplitPaste.release.spec`，不依赖旧 `SplitPaste.spec`。正式发布时单独上传经过验证的 Windows x64 EXE、`SHA256SUMS.txt` 与 `LICENSE`，并关联对应的源代码标签。不要上传其他构建产物或用户数据。
 
 高精度 OCR 的受信清单及上游依据在 `splitpaste/ocr_trust.py`。维护时先从可信发行记录核对版本和 SHA-256，再以校验过的独立解压器核对包内完整文件集合。镜像只是传输渠道，不可用镜像自身或已有安装推导可信摘要。没有独立可信材料就不要新增该版本。
 
