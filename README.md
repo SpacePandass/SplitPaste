@@ -7,6 +7,17 @@
 
 复制一行，按字段填进多个输入框。SplitPaste 把文本拆成卡片，选中目标后可逐项粘贴，默认每项发送完再按 Tab。
 
+## 下载 v0.2.1
+
+适用于 **Windows 10 / 11 x64**。下载 [SplitPaste-v0.2.1-Windows-x64.zip](https://github.com/SpacePandass/SplitPaste/releases/download/v0.2.1/SplitPaste-v0.2.1-Windows-x64.zip)，解压后双击 `SplitPaste.exe`，无需安装 Python。升级时先从系统托盘退出旧版本，再运行新版。请从 [GitHub 正式发布页](https://github.com/SpacePandass/SplitPaste/releases/tag/v0.2.1) 获取发行文件和 SHA-256，不要运行来历不明的镜像安装包。
+
+### v0.2.1 改动
+
+- **顺序粘贴**只处理当前批次，到末尾停止。粘贴后跳格失败时先核对，可仅补跳格或明确重发，不会自动重复粘贴。
+- **剪贴板隐私**尊重来源的排除标记；分开清空当前列表和磁盘历史，不会清理 Windows 的 `Win+V`。旧版历史只在主动确认导入时读取。
+- **高精度 OCR**支持校验后的在线下载和离线导入。仍可使用系统 OCR，手动识别不依赖自动识别开关。
+- **Excel 与热键**提供可选覆盖预览；新快捷键不可用时，保留原设置。
+
 ## 30 秒上手
 
 1. 运行 `SplitPaste.exe`。复制一行虚构资料，例如 `林小样, A-204, lin@example.test`，即可看到「林小样」「A-204」「lin@example.test」三张卡片。如果自动监听已关，点「读取」。
@@ -25,7 +36,7 @@
 
 **高精度 OCR**支持 [RapidOCR-json v0.2.0 的官方 `.7z` 资源包](https://github.com/hiroi-sora/RapidOCR-json/releases/tag/v0.2.0)。可在「设置 → 拆分与历史 → 下载资源包」在线安装，也可点「手动导入」选这个 `.7z`。如果离线，将 [7-Zip 26.06 的 `7zr.exe`](https://github.com/ip7z/7zip/releases/expanded_assets/26.06) 和资源包放在同一文件夹，只需在 SplitPaste 里选资源包，无需单独运行解压器。
 
-程序核对上游公布的两个 SHA-256，并在运行前重新校验安装目录里的全部文件。当前不接受任意重新打包的 ZIP。两种 OCR 引擎都在本机识别，系统识别仍无需下载。
+程序核对上游公布的两个 SHA-256，并在运行前重新校验安装目录里的全部文件。下载校验失败时会换下一个来源；若网络不稳定，可用同目录离线方式。当前不接受任意重新打包的 OCR ZIP。SplitPaste 的发布 ZIP 不附带 OCR 资源包或解压器；两种引擎都在本机识别，系统识别无需下载。
 
 ## 自定义拆分
 
@@ -97,7 +108,7 @@
 
 源码运行需要 Windows 和 Python 3.11+。在单独环境中安装 `python -m pip install -r requirements.txt` 后，使用 `python main.py` 启动。测试依赖需另装 `pytest`；完整的 Windows 集成测试会启用应用窗口或剪贴板，请在隔离的测试账户中运行。
 
-打包需额外安装 PyInstaller。用 `.\build.ps1 -ReleaseZip .\release\SplitPaste.zip` 构建；脚本使用已跟踪的 `SplitPaste.release.spec`，不依赖工作区里的旧 `SplitPaste.spec`。发布 ZIP 只包含新构建的 EXE、LICENSE 和 README，**不要打包整个 dist 或用户目录**。从分发包取出的 EXE 要与许可证与对应源代码一起提供。
+打包需额外安装 PyInstaller。用 `.\build.ps1 -ReleaseZip .\release\SplitPaste-v0.2.1-Windows-x64.zip` 构建；脚本使用已跟踪的 `SplitPaste.release.spec`，不依赖工作区里的旧 `SplitPaste.spec`。发布 ZIP 只包含新构建的 EXE、LICENSE 和 README，**不要打包整个 dist 或用户目录**。从分发包取出的 EXE 要与许可证与对应源代码一起提供。
 
 高精度 OCR 的受信清单及上游依据在 `splitpaste/ocr_trust.py`。维护时先从可信发行记录核对版本和 SHA-256，再以校验过的独立解压器核对包内完整文件集合。镜像只是传输渠道，不可用镜像自身或已有安装推导可信摘要。没有独立可信材料就不要新增该版本。
 
@@ -116,6 +127,7 @@ SplitPaste/
 │   ├── media.py                  # 图片快照、文件列表和剪贴板格式
 │   ├── ocr.py                    # 图片预处理增强、RapidOCR 与 Windows WinRT OCR 双引擎
 │   ├── ocr_pack.py               # 高精度识别资源包国内镜像下载、校验与本地导入
+│   ├── ocr_trust.py              # 官方归档、解压器和逐文件 SHA-256 清单
 │   ├── logging_setup.py          # 仅记录 ERROR 的轮转文件日志与源码控制台输出
 │   ├── excel.py                  # Excel 网格与选区写入
 │   ├── settings_dialog.py        # 分组标签页设置窗口

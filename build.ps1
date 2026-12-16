@@ -4,7 +4,8 @@
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot "dist"),
     [string]$PythonExe = "python",
-    [string]$ReleaseZip
+    [string]$ReleaseZip,
+    [string]$WorkDir = (Join-Path $PSScriptRoot "build")
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +27,7 @@ if ($ReleaseZip -and (Test-Path -LiteralPath $ReleaseZip)) { throw "Release ZIP 
 $BuildArgs = @(
     "-m", "PyInstaller",
     "--distpath", $OutputDir,
+    "--workpath", $WorkDir,
     "--noconfirm",
     "--clean",
     $SpecFile

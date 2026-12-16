@@ -52,7 +52,7 @@ from splitpaste.config import AppConfig, load_config, save_config
 from splitpaste.storage import get_app_data_dir, legacy_history_marker, migrate_legacy_data, read_legacy_history, write_json
 from splitpaste.ocr_pack import trust_available
 from splitpaste.themes import reload_themes
-from splitpaste import excel, ocr
+from splitpaste import __version__, excel, ocr
 from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
 from splitpaste.history import ClipboardHistory, HistoryEntry
@@ -1809,6 +1809,7 @@ def run() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("SplitPaste")
+    app.setApplicationVersion(__version__)
     app.setWindowIcon(app_icon())
 
     # Windows permits multiple listeners on one pipe, so elect the owner first.

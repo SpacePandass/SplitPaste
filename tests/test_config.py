@@ -7,6 +7,18 @@ from splitpaste.splitter import SplitOptions, split_text
 from splitpaste.win_input import MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
 
 
+def test_release_version_matches_windows_executable_metadata():
+    from splitpaste import __version__
+
+    version = Path(__file__).parents[1] / "assets" / "version.txt"
+    source = version.read_text(encoding="utf-8")
+    win_tuple = tuple(int(piece) for piece in __version__.split(".")) + (0,)
+    assert f"filevers={win_tuple}" in source
+    assert f"prodvers={win_tuple}" in source
+    assert f"StringStruct('FileVersion', '{__version__}')" in source
+    assert f"StringStruct('ProductVersion', '{__version__}')" in source
+
+
 def test_config_save_and_load_roundtrip(tmp_path: Path):
     cfg_file = tmp_path / "settings.json"
     cfg = AppConfig(
