@@ -153,6 +153,8 @@ def test_install_and_remove_rapidocr_zip_pack(tmp_path: Path, monkeypatch):
         zf.writestr("RapidOCR-json_v0.2.0/RapidOCR-json.exe", b"stub-exe")
         zf.writestr("RapidOCR-json_v0.2.0/models/ch_PP-OCRv4_det_infer.onnx", b"stub-model")
 
+    monkeypatch.setattr(ocr_pack.ocr_trust, "ARCHIVE_SHA256", {})
+    monkeypatch.setattr(ocr_pack.ocr_trust, "PACK_FILE_SHA256", {})
     assert not ocr_pack.is_rapidocr_installed()
     with pytest.raises(ValueError, match="可信"):
         ocr_pack.install_rapidocr_archive(archive)
@@ -187,6 +189,8 @@ def test_install_rapidocr_rejects_invalid_archive(tmp_path: Path):
 
 
 def test_settings_requires_pack_before_enabling_rapidocr(qt, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(ocr_pack.ocr_trust, "ARCHIVE_SHA256", {})
+    monkeypatch.setattr(ocr_pack.ocr_trust, "PACK_FILE_SHA256", {})
     prompts = []
     monkeypatch.setattr(
         SettingsDialog,
@@ -230,6 +234,57 @@ def test_settings_requires_pack_before_enabling_rapidocr(qt, tmp_path: Path, mon
     assert cfg.ocr_engine == "rapidocr"
     assert cfg.ocr_clipboard_image is True
     dialog2.deleteLater()
+
+
+def test_7z_offline_import_checks_local_helper_and_never_uses_network(tmp_path, monkeypatch):
+    vendor = tmp_path / "publisher"
+    vendor.mkdir()
+    archive = vendor / "test.7z"
+    archive.write_bytes(b"synthetic archive")
+    helper = vendor / "7zr.exe"
+    approved = b"synthetic approved helper, not executable"
+    helper.write_bytes(b"not the approved helper")
+    files = {"RapidOCR-json.exe": b"mock exe", "models/test.onnx": b"mock model"}
+
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+
+    monkeypatch.setattr(ocr_pack.ocr_trust, "ARCHIVE_SHA256", {".7z": sha(archive.read_bytes())})
+    monkeypatch.setattr(ocr_pack.ocr_trust, "PACK_FILE_SHA256", {k: sha(v) for k, v in files.items()})
+    monkeypatch.setattr(ocr_pack.ocr_trust, "EXTRACTOR_SHA256", sha(approved))
+    untouchable_download = Mock(side_effect=OSError("network disabled in test"))
+    monkeypatch.setattr(ocr_pack, "_download_file_winhttp", untouchable_download)
+
+    def extract(command, **kwargs):
+        assert Path(command[0]) != helper and Path(command[0]).read_bytes() == approved
+        dest = Path(command[3][2:])
+        for name, data in files.items():
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return Mock(returncode=0)
+
+    subprocess_mock = Mock(side_effect=extract)
+    monkeypatch.setattr(ocr_pack.subprocess, "run", subprocess_mock)
+    data_dir = tmp_path / "data"
+    with pytest.raises(OSError, match="network disabled"):
+        ocr_pack.install_rapidocr_archive(archive, ocr_dir=data_dir)
+    subprocess_mock.assert_not_called()
+    untouchable_download.reset_mock()
+    helper.write_bytes(approved)
+    assert ocr_pack.install_rapidocr_archive(archive, ocr_dir=data_dir).is_file()
+    subprocess_mock.assert_called_once()
+    untouchable_download.assert_not_called()
+
+
+def test_official_rapidocr_v4_recognizer_filename(tmp_path):
+    for name in ("ch_PP-OCRv4_det_infer.onnx", "rec_ch_PP-OCRv4_infer.onnx",
+                 "ch_ppocr_mobile_v2.0_cls_infer.onnx", "ppocr_keys_v1.txt"):
+        (tmp_path / name).touch()
+    assert ocr._rapidocr_model_args(tmp_path) == [
+        "--det=ch_PP-OCRv4_det_infer.onnx", "--rec=rec_ch_PP-OCRv4_infer.onnx",
+        "--cls=ch_ppocr_mobile_v2.0_cls_infer.onnx", "--keys=ppocr_keys_v1.txt",
+    ]
 
 
 def test_rapidocr_timeout_reaps_a_mock_helper(tmp_path: Path, monkeypatch):

@@ -231,7 +231,7 @@ def _rapidocr_model_args(models_dir: Path) -> list[str]:
     """Prefer PP-OCRv4 models when present in the RapidOCR-json models directory."""
     args: list[str] = []
     det_v4 = models_dir / "ch_PP-OCRv4_det_infer.onnx"
-    rec_v4 = models_dir / "ch_PP-OCRv4_rec_infer.onnx"
+    rec_v4 = models_dir / "rec_ch_PP-OCRv4_infer.onnx"
     cls_v2 = models_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx"
     keys = models_dir / "ppocr_keys_v1.txt"
     if det_v4.is_file() and rec_v4.is_file():

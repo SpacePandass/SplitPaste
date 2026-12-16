@@ -43,6 +43,7 @@ from splitpaste.ocr_pack import (
     OcrPackDownloadWorker,
     RAPIDOCR_DOWNLOAD_MIRRORS,
     RAPIDOCR_PACK_URL,
+    SEVEN_ZIP_EXTRACTOR_URL,
     TRUST_UNAVAILABLE,
     get_ocr_dir,
     get_rapidocr_dir,
@@ -271,7 +272,7 @@ class SettingsDialog(QDialog):
 
         self.ocr_import_btn = QPushButton("手动导入…")
         self.ocr_import_btn.setObjectName("SecondaryActionBtn")
-        self.ocr_import_btn.setToolTip("手动选择已下载的 .7z 或 .zip 资源包导入到用户目录")
+        self.ocr_import_btn.setToolTip("选择受支持的官方资源包；离线时把已验证的 7zr.exe 放在同一目录")
         self.ocr_import_btn.clicked.connect(self._import_ocr_pack)
         ocr_btn_row.addWidget(self.ocr_import_btn)
 
@@ -717,7 +718,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(dialog)
         layout.setSpacing(10)
 
-        intro = QLabel("自动下载未能完成，你可以复制下方地址用浏览器手动下载后，再点击「手动选择文件导入…」。")
+        intro = QLabel("自动下载未完成。可以手动下载官方资源包再导入；没有网络时，把官方固定版 7zr.exe 放在资源包同目录，无需单独运行。")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -726,7 +727,8 @@ class SettingsDialog(QDialog):
         detail.setPlainText(
             f"失败原因：\n{reason}\n\n"
             f"国内镜像下载地址：\n{mirror_url}\n\n"
-            f"GitHub 官方下载地址：\n{RAPIDOCR_PACK_URL}"
+            f"GitHub 官方资源包地址：\n{RAPIDOCR_PACK_URL}\n\n"
+            f"官方固定版解压组件：\n{SEVEN_ZIP_EXTRACTOR_URL}"
         )
         layout.addWidget(detail, stretch=1)
 
@@ -763,11 +765,15 @@ class SettingsDialog(QDialog):
     def _import_ocr_pack(self) -> None:
         if self._ocr_worker is not None and self._ocr_worker.isRunning():
             return
+        patterns = " ".join(f"*{ext}" for ext in (".7z", ".zip") if trust_available(ext))
+        if not patterns:
+            self._info_dialog("暂不能导入", TRUST_UNAVAILABLE, warning=True)
+            return
         filename, _ = QFileDialog.getOpenFileName(
             self,
             "选择 RapidOCR-json 资源包",
             "",
-            "资源包 (*.7z *.zip);;所有文件 (*.*)",
+            f"已支持的资源包 ({patterns})",
         )
         if not filename:
             return

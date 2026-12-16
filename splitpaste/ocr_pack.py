@@ -37,7 +37,7 @@ RAPIDOCR_DOWNLOAD_MIRRORS: tuple[tuple[str, str], ...] = (
     ("国内镜像源 3", "https://hk.gh-proxy.com/" + RAPIDOCR_PACK_URL),
     ("GitHub 官方源", RAPIDOCR_PACK_URL),
 )
-SEVEN_ZIP_EXTRACTOR_URL = "https://www.7-zip.org/a/7zr.exe"
+SEVEN_ZIP_EXTRACTOR_URL = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
 
 ProgressCallback = Callable[[int, int], None]
 TRUST_UNAVAILABLE = "此版本缺少可信校验清单，高精度识别的下载、导入和运行已禁用。可使用系统识别。"
@@ -348,19 +348,30 @@ def _extract_7z(
     archive: Path,
     dest: Path,
     work_dir: Path,
-    cache_dir: Path,
+    local_dirs: tuple[Path, ...],
     *,
     cancel_event: threading.Event | None = None,
 ) -> None:
     if not _valid_digest(ocr_trust.EXTRACTOR_SHA256):
         raise ValueError(TRUST_UNAVAILABLE)
     extractor = work_dir / "7zr.exe"
-    cached = cache_dir / "7zr.exe"
-    if cached.is_file():
-        shutil.copyfile(cached, extractor)
+    # Prefer a verified helper beside the imported archive for genuine offline use.
+    for directory in dict.fromkeys(local_dirs):
+        candidate = directory / "7zr.exe"
+        if not candidate.is_file():
+            continue
+        try:
+            shutil.copyfile(candidate, extractor)
+            _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event)
+        except InterruptedError:
+            raise
+        except (OSError, ValueError):
+            # An old or mismatching helper is never executed or altered in place.
+            continue
+        break
     else:
         _download_file_winhttp(SEVEN_ZIP_EXTRACTOR_URL, extractor, cancel_event=cancel_event)
-    _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event)
+        _require_digest(extractor, ocr_trust.EXTRACTOR_SHA256, cancel_event)
     _check_cancel(cancel_event)
     result = subprocess.run(
         [str(extractor), "x", str(archive), f"-o{dest}", "-y"],
@@ -401,7 +412,7 @@ def install_rapidocr_archive(
         if suffix == ".zip":
             _extract_zip(snapshot, staging)
         else:
-            _extract_7z(snapshot, staging, work_dir, base, cancel_event=cancel_event)
+            _extract_7z(snapshot, staging, work_dir, (archive.parent, base), cancel_event=cancel_event)
         relative_exe = _verify_tree(staging, cancel_event).relative_to(staging)
         _check_cancel(cancel_event)
         previous = base / f"{work_dir.name}-rapidocr-backup"
