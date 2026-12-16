@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import sys
+import zlib
 from datetime import datetime
 from ctypes import wintypes
 
@@ -1362,7 +1362,8 @@ def run() -> int:
     app.setWindowIcon(app_icon())
 
     # Windows permits multiple listeners on one pipe, so elect the owner first.
-    name = "SplitPaste-" + hashlib.sha256(QDir.tempPath().encode()).hexdigest()[:24]
+    raw_temp = QDir.tempPath().encode("utf-8")
+    name = f"SplitPaste-{zlib.crc32(raw_temp):08x}{zlib.adler32(raw_temp):08x}"
     lock = QLockFile(QDir.temp().filePath("SplitPaste.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
