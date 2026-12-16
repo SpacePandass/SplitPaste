@@ -52,6 +52,8 @@ def window(qt, monkeypatch):
     yield widget
     widget._queue.cancel()
     widget._is_exiting = True
+    widget._ocr_pool.clear()
+    widget._ocr_pool.waitForDone(2000)
     widget.deleteLater()
     qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 

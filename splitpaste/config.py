@@ -39,6 +39,8 @@ class AppConfig:
     strip_items: bool = True
     ignore_empty: bool = True
     auto_listen: bool = True
+    ocr_engine: str = "off"  # "off" | "rapidocr" | "windows"
+    ocr_clipboard_image: bool = False
     max_history: int = 50
     persist_history: bool = False
     import_system_history: bool = False
@@ -79,6 +81,8 @@ class AppConfig:
         theme = self.theme if isinstance(self.theme, str) and self.theme in THEMES else "light"
         opacity = min(1.0, max(0.5, float(self.opacity)))
         close_action = self.close_action if self.close_action in ("minimize", "exit") else "minimize"
+        ocr_engine = self.ocr_engine if self.ocr_engine in ("off", "rapidocr", "windows") else "off"
+        ocr_enabled = ocr_engine != "off"
         post_key = self.post_key if self.post_key in ("tab", "enter", "down", "right", "none") else "tab"
         click_delay_ms = min(300, max(10, int(self.click_delay_ms)))
         paste_delay_ms = min(500, max(10, int(self.paste_delay_ms)))
@@ -107,6 +111,8 @@ class AppConfig:
             strip_items=bool(self.strip_items),
             ignore_empty=bool(self.ignore_empty),
             auto_listen=self.auto_listen is True,
+            ocr_engine=ocr_engine,
+            ocr_clipboard_image=ocr_enabled,
             max_history=max_history,
             persist_history=self.persist_history is True,
             import_system_history=self.import_system_history is True,
@@ -131,6 +137,8 @@ def load_config(path: Path | None = None, *, notices: list[str] | None = None) -
         valid_names = {f.name for f in fields(AppConfig)}
         filtered = {k: v for k, v in raw.items() if k in valid_names}
         filtered.setdefault("split_tab", filtered.get("split_space", False))
+        if filtered.get("ocr_clipboard_image") is False and "ocr_engine" in filtered:
+            filtered["ocr_engine"] = "off"
         config = AppConfig(**filtered).sanitized()
         if notices is not None and raw.get("theme", "light") != config.theme:
             notices.append("原主题缺失或损坏，已切换到白色主题")

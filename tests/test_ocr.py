@@ -1,0 +1,332 @@
+"""Tests for offline clipboard image OCR, preprocessing, resource pack, and UI integration."""
+
+from __future__ import annotations
+
+import os
+import sys
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QEvent, QMimeData, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from splitpaste import app, logging_setup, ocr, ocr_pack, paste_queue, win_input
+from splitpaste.config import AppConfig
+from splitpaste.settings_dialog import SettingsDialog
+
+
+@pytest.fixture(autouse=True)
+def user_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+
+@pytest.fixture(scope="module")
+def qt():
+    import gc
+
+    instance = QApplication.instance() or QApplication([])
+    yield instance
+    instance.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
+@pytest.fixture
+def window(qt, monkeypatch):
+    monkeypatch.setattr(app.excel, "is_excel_copy", lambda: False)
+    clipboard = Mock()
+    clipboard.ownsClipboard.return_value = True
+    clipboard.setText.side_effect = lambda text: setattr(clipboard.text, "return_value", text)
+    fake = SimpleNamespace(clipboard=lambda: clipboard)
+    for module in (app, paste_queue):
+        monkeypatch.setattr(module, "QApplication", fake)
+    for module in (app, win_input):
+        monkeypatch.setattr(module, "foreground_window", lambda: 43210)
+        monkeypatch.setattr(module, "clipboard_sequence", lambda: 55)
+    monkeypatch.setattr(win_input, "modifiers_held", lambda: False)
+    monkeypatch.setattr(win_input, "send_paste", Mock(return_value=True))
+    monkeypatch.setattr(win_input, "send_post_key", Mock(return_value=True))
+    monkeypatch.setattr(app.SplitPasteWindow, "_setup_tray", lambda self: None)
+    monkeypatch.setattr(app, "read_windows_clipboard_history", Mock(return_value=[]))
+    cfg = AppConfig(
+        enable_hotkeys=False,
+        auto_listen=False,
+        ocr_clipboard_image=True,
+        ocr_engine="windows",
+        split_comma=True,
+        split_newline=True,
+    )
+    widget = app.SplitPasteWindow(cfg, persist_config=False)
+    yield widget
+    widget._queue.cancel()
+    widget._is_exiting = True
+    widget._ocr_pool.clear()
+    widget._ocr_pool.waitForDone(2000)
+    widget.deleteLater()
+    qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_clean_ocr_text_removes_cjk_spaces_and_preserves_english():
+    lines = [
+        "  张 三 , 李 四 ， Hello World  ",
+        "",
+        "SpIitPaste 12345 测 试",
+        "（ 备 注 ： 测 试 ）",
+    ]
+    cleaned = ocr.clean_ocr_text(lines)
+    assert cleaned == "张三, 李四，Hello World\nSpIitPaste 12345 测试\n（备注：测试）"
+
+
+def test_prepare_image_for_ocr_scales_pads_and_inverts_dark_mode(qt):
+    small = QImage(100, 50, QImage.Format.Format_ARGB32)
+    small.fill(Qt.GlobalColor.transparent)
+    upscaled = ocr.prepare_image_for_ocr(small, max_dim=2600, enhance_for_winrt=True, padding=20)
+    assert upscaled.width() == 200 + 40
+    assert upscaled.height() == 100 + 40
+    # Transparent pixels flattened onto white background.
+    assert upscaled.pixelColor(0, 0) == QColor(255, 255, 255)
+
+    # Dark-mode image gets inverted to light background for Windows OCR, but stays dark for RapidOCR.
+    dark = QImage(200, 80, QImage.Format.Format_ARGB32)
+    dark.fill(QColor(20, 20, 20))
+    winrt_img = ocr.prepare_image_for_ocr(dark, max_dim=2600, enhance_for_winrt=True, padding=10)
+    rapid_img = ocr.prepare_image_for_ocr(dark, max_dim=2600, enhance_for_winrt=False, padding=10)
+    assert winrt_img.pixelColor(winrt_img.width() // 2, winrt_img.height() // 2).red() > 200
+    assert rapid_img.pixelColor(rapid_img.width() // 2, rapid_img.height() // 2).red() < 40
+
+    large = QImage(4000, 1000, QImage.Format.Format_ARGB32)
+    large.fill(Qt.GlobalColor.white)
+    downscaled = ocr.prepare_image_for_ocr(large, max_dim=2000, enhance_for_winrt=False, padding=20)
+    assert downscaled.width() <= 2000
+    assert downscaled.height() <= 2000
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows WinRT OCR only")
+@pytest.mark.parametrize("dark_mode", [False, True])
+def test_recognize_image_windows_real_ocr_light_and_dark(qt, dark_mode):
+    font_family = "Microsoft YaHei"
+    for candidate in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"):
+        if os.path.exists(candidate):
+            font_id = QFontDatabase.addApplicationFont(candidate)
+            families = QFontDatabase.applicationFontFamilies(font_id)
+            if families:
+                font_family = families[0]
+                break
+
+    img = QImage(460, 140, QImage.Format.Format_ARGB32)
+    img.fill(QColor(24, 24, 28) if dark_mode else Qt.GlobalColor.white)
+    painter = QPainter(img)
+    painter.setPen(QColor(240, 240, 240) if dark_mode else QColor("black"))
+    painter.setFont(QFont(font_family, 26))
+    painter.drawText(20, 55, "张三，李四")
+    painter.drawText(20, 115, "SplitPaste 2026")
+    painter.end()
+
+    outcome = ocr.recognize_image(img, engine="windows")
+    assert outcome.error == ""
+    assert "张三" in outcome.text
+    assert "李四" in outcome.text
+    assert "Paste" in outcome.text
+    assert "2026" in outcome.text
+
+
+def test_install_and_remove_rapidocr_zip_pack(tmp_path: Path):
+    archive = tmp_path / "RapidOCR-json.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("RapidOCR-json_v0.2.0/RapidOCR-json.exe", b"stub-exe")
+        zf.writestr("RapidOCR-json_v0.2.0/models/ch_PP-OCRv4_det_infer.onnx", b"stub-model")
+
+    assert not ocr_pack.is_rapidocr_installed()
+    installed = ocr_pack.install_rapidocr_archive(archive)
+    assert installed.name == "RapidOCR-json.exe"
+    assert ocr_pack.is_rapidocr_installed()
+    assert ocr_pack.find_rapidocr_exe() == installed
+
+    ocr_pack.remove_rapidocr_pack()
+    assert not ocr_pack.is_rapidocr_installed()
+
+
+def test_install_rapidocr_rejects_invalid_archive(tmp_path: Path):
+    bad_zip = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("readme.txt", b"not rapidocr")
+    with pytest.raises(ValueError):
+        ocr_pack.install_rapidocr_archive(bad_zip)
+
+
+def test_settings_requires_pack_before_enabling_rapidocr(qt, tmp_path: Path, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(
+        SettingsDialog,
+        "_confirm_dialog",
+        lambda self, title, text, **kwargs: (prompts.append(title), False)[1],
+    )
+    assert AppConfig().ocr_engine == "off"
+    dialog = SettingsDialog(AppConfig())
+    assert dialog._current_ocr_engine() == "off"
+    assert dialog.log_folder_btn.text() == "打开日志目录"
+
+    # Selecting rapidocr without a pack prompts and reverts to "off".
+    rapid_idx = dialog.ocr_engine_combo.findData("rapidocr")
+    dialog.ocr_engine_combo.setCurrentIndex(rapid_idx)
+    assert prompts == ["需要先下载识别资源包"]
+    assert dialog._current_ocr_engine() == "off"
+
+    # Switching to Windows OCR works without downloading a pack.
+    win_idx = dialog.ocr_engine_combo.findData("windows")
+    dialog.ocr_engine_combo.setCurrentIndex(win_idx)
+    assert dialog._current_ocr_engine() == "windows"
+    dialog.deleteLater()
+
+    # Once pack is installed, RapidOCR can be selected and saved.
+    archive = tmp_path / "RapidOCR-json.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("RapidOCR-json/RapidOCR-json.exe", b"stub")
+        zf.writestr("RapidOCR-json/models/ppocr_keys_v1.txt", b"a\n")
+    ocr_pack.install_rapidocr_archive(archive)
+
+    dialog2 = SettingsDialog(AppConfig())
+    dialog2.ocr_engine_combo.setCurrentIndex(dialog2.ocr_engine_combo.findData("rapidocr"))
+    assert dialog2._current_ocr_engine() == "rapidocr"
+    dialog2._on_save()
+    cfg = dialog2.result_config()
+    assert cfg.ocr_engine == "rapidocr"
+    assert cfg.ocr_clipboard_image is True
+    dialog2.deleteLater()
+
+
+def test_error_only_logging_file_and_console(tmp_path: Path, capsys, monkeypatch):
+    log_dir = tmp_path / "logs"
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    logger = logging_setup.setup_error_logging(log_dir=log_dir, force=True)
+
+    logger.info("info should be ignored")
+    logger.warning("warning should be ignored")
+    assert not (log_dir / "error.log").exists()
+    assert capsys.readouterr().err == ""
+
+    logger.error("boom error detail")
+    for h in logger.handlers:
+        h.flush()
+    log_text = (log_dir / "error.log").read_text(encoding="utf-8")
+    assert "boom error detail" in log_text
+    assert "info should be ignored" not in log_text
+    assert "boom error detail" in capsys.readouterr().err
+
+    # Frozen mode writes only to file, not console.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    frozen_logger = logging_setup.setup_error_logging(log_dir=log_dir, force=True)
+    frozen_logger.error("frozen error")
+    for h in frozen_logger.handlers:
+        h.flush()
+    assert "frozen error" in (log_dir / "error.log").read_text(encoding="utf-8")
+    assert capsys.readouterr().err == ""
+
+
+def test_clipboard_image_auto_ocr_splits_and_pastes(window, qt, monkeypatch):
+    monkeypatch.setattr(
+        ocr,
+        "recognize_image",
+        lambda _img, engine="windows": ocr.OcrOutcome(text="张三, 李四\n王五"),
+    )
+    clipboard = app.QApplication.clipboard()
+    img = QImage(80, 40, QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    mime = QMimeData()
+    mime.setImageData(img)
+    clipboard.mimeData.return_value = mime
+    clipboard.text.return_value = ""
+
+    entry = window.load_from_clipboard(force=True)
+    assert entry is not None
+    assert entry.media is not None
+    assert window._ocr_pool.waitForDone(3000)
+    qt.processEvents()
+
+    assert entry.ocr_status == "done"
+    assert entry.ocr_text == "张三, 李四\n王五"
+    assert [window._target_texts[k] for k in window._flat_targets] == [
+        entry.media.label,
+        "张三",
+        "李四",
+        "王五",
+    ]
+    assert window._next_target == (entry.entry_id, 1)
+
+    window.paste_next_item()
+    clipboard.setText.assert_called_with("张三")
+    clipboard.setMimeData.assert_not_called()
+    assert window._queue.jobs[0].media is None
+    assert window._queue.jobs[0].post_key == window._config.post_key
+    window._queue.cancel()
+
+    window.paste_target(entry.entry_id, 0)
+    assert window._queue.jobs[0].media == entry.media
+    assert window._queue.jobs[0].post_key == "none"
+    window._queue.cancel()
+
+    window.btn_comma.setChecked(False)
+    assert [window._target_texts[k] for k in window._flat_targets] == [
+        entry.media.label,
+        "张三, 李四",
+        "王五",
+    ]
+
+
+def test_clipboard_image_manual_ocr_when_auto_disabled(window, qt, monkeypatch):
+    window._config.ocr_engine = "off"
+    monkeypatch.setattr(
+        ocr,
+        "recognize_image",
+        lambda _img, engine="windows": ocr.OcrOutcome(text="A;B"),
+    )
+    clipboard = app.QApplication.clipboard()
+    img = QImage(64, 32, QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    mime = QMimeData()
+    mime.setImageData(img)
+    clipboard.mimeData.return_value = mime
+    clipboard.text.return_value = ""
+
+    entry = window.load_from_clipboard(force=True)
+    assert entry is not None
+    assert entry.ocr_status == ""
+    assert len(window._flat_targets) == 1
+
+    window._trigger_image_ocr(entry.entry_id)
+    assert window._ocr_pool.waitForDone(3000)
+    qt.processEvents()
+    assert entry.ocr_status == "done"
+    assert [window._target_texts[k] for k in window._flat_targets] == [
+        entry.media.label,
+        "A",
+        "B",
+    ]
+
+
+def test_clipboard_image_ocr_error_handling(window, qt, monkeypatch):
+    monkeypatch.setattr(
+        ocr,
+        "recognize_image",
+        lambda _img, engine="windows": ocr.OcrOutcome(error="未下载高精度识别资源包，请在设置中下载"),
+    )
+    clipboard = app.QApplication.clipboard()
+    img = QImage(64, 32, QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    mime = QMimeData()
+    mime.setImageData(img)
+    clipboard.mimeData.return_value = mime
+    clipboard.text.return_value = ""
+
+    entry = window.load_from_clipboard(force=True)
+    assert entry is not None
+    assert window._ocr_pool.waitForDone(3000)
+    qt.processEvents()
+    assert entry.ocr_status == "error"
+    assert "未下载高精度识别资源包" in entry.ocr_error
+    assert len(window._flat_targets) == 1
