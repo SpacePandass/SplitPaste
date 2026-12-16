@@ -4,6 +4,7 @@ import csv
 import re
 from dataclasses import dataclass
 from io import StringIO
+from pathlib import PureWindowsPath
 
 from PySide6.QtCore import QAbstractTableModel, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -14,6 +15,10 @@ from splitpaste import win_input
 OVERWRITE_NOTICE = "松开将覆盖目标；空单元格会清空目标格，可能无法撤销。移出网格再松开可取消。"
 PREVIEW_NOTICE = "松开时先预览目标；空单元格会清空目标格，写入可能无法撤销。移出网格可取消。"
 
+
+MAX_GRID_CELLS = 25000
+MAX_GRID_ROWS = 2000
+MAX_GRID_COLUMNS = 256
 
 _NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
 
@@ -28,8 +33,17 @@ def is_excel_copy() -> bool:
 
 def parse_cells(text: str) -> list[list[str]]:
     # Excel quotes embedded tabs/newlines, doubles quotes and terminates the last row.
-    rows = list(csv.reader(StringIO(text, newline=""), delimiter="\t"))
-    width = max(1, max(map(len, rows), default=0))
+    rows = []
+    width = 1
+    try:
+        for row in csv.reader(StringIO(text, newline=""), delimiter="\t"):
+            width = max(width, len(row))
+            if (width > MAX_GRID_COLUMNS or len(rows) >= MAX_GRID_ROWS
+                    or (len(rows) + 1) * width > MAX_GRID_CELLS):
+                return []
+            rows.append(row)
+    except csv.Error:
+        return []
     for row in rows:
         row.extend([""] * (width - len(row)))
     return rows
@@ -233,7 +247,9 @@ class PastePreview:
 
     @property
     def label(self) -> str:
-        return f"工作表「{self.sheet}」· {self.first}:{self.last} · {self.empty_count} 个空格将清空目标"
+        book = PureWindowsPath(self.workbook).name or self.workbook
+        return (f"工作簿「{book}」· 工作表「{self.sheet}」· {self.first}:{self.last}"
+                f" · {self.empty_count} 个空单元格将清空目标")
 
 
 def _target_range(window, rows):

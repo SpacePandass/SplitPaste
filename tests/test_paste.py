@@ -43,6 +43,8 @@ def window(qt, monkeypatch):
     for module in (app, win_input):
         monkeypatch.setattr(module, "foreground_window", lambda: 43210)
         monkeypatch.setattr(module, "clipboard_sequence", lambda: 55)
+    monkeypatch.setattr(win_input, "external_window", lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(win_input, "window_focus", lambda hwnd: 0)
     monkeypatch.setattr(win_input, "modifiers_held", lambda: False)
     monkeypatch.setattr(win_input, "send_paste", Mock(return_value=True))
     monkeypatch.setattr(win_input, "send_post_key", Mock(return_value=True))
@@ -621,6 +623,7 @@ def test_azur_settings_roundtrip(qt, key, tmp_path):
 
 
 def test_excel_grid_release(window, monkeypatch, qt):
+    window._config.excel_preview = False  # Ensure the existing direct-write opt-out still works.
     from PySide6.QtCore import Qt, QPoint
     from PySide6.QtTest import QTest
     monkeypatch.setattr(app.excel, "is_excel_copy", lambda: True)
@@ -975,3 +978,129 @@ def test_theme_guide_folder_and_export(qt, tmp_path, monkeypatch):
     assert "色板字段" in texts[0] and "jade_coast" in texts[0]
     assert output.read_bytes() == (Path(__file__).parents[1] / "assets/jade-coast.json").read_bytes()
     dialog.deleteLater()
+
+
+
+def test_paste_rejects_other_windows_in_this_process(window, monkeypatch):
+    window.add_clipboard_text("A,B")
+    monkeypatch.setattr(win_input, "external_window", lambda hwnd: False)
+    window.paste_next_item()
+    assert not window._queue.jobs
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+    win_input.send_paste.assert_not_called()
+
+
+@pytest.mark.parametrize("after_paste", [False, True])
+def test_paste_detects_native_focus_change_inside_same_window(window, monkeypatch, after_paste):
+    focus = [100]
+    monkeypatch.setattr(win_input, "window_focus", lambda hwnd: focus[0])
+    entry = window.add_clipboard_text("A,B")
+    window.paste_next_item()
+    queue = window._queue
+    if after_paste:
+        queue._step()
+    focus[0] = 101
+    queue._step()
+    win_input.send_post_key.assert_not_called()
+    assert not entry.pasted_indices and not queue.jobs
+    assert win_input.send_paste.call_count == int(after_paste)
+    if after_paste:
+        assert queue.attention is not None
+        assert not queue.resolve("navigate")
+        assert not queue.resolve("resend")
+        assert queue.resolve("confirm")
+    else:
+        assert queue.attention is None
+
+
+def test_window_handle_kept_for_unaffected_group_on_copy_and_collapse(window):
+    oldest = window.add_clipboard_text("A,B")
+    current = window.add_clipboard_text("C,D")
+    oldest_frame = window._group_frames[oldest.entry_id][1]
+    oldest_card = window._card_buttons[oldest.entry_id, 0]
+    window.add_clipboard_text("E,F")
+    assert window._group_frames[oldest.entry_id][1] is oldest_frame
+    assert window._card_buttons[oldest.entry_id, 0] is oldest_card
+    window._toggle_group_collapsed(current.entry_id)
+    assert window._group_frames[oldest.entry_id][1] is oldest_frame
+    assert window._card_buttons[oldest.entry_id, 0] is oldest_card
+    window._delete_history_entry(current.entry_id)
+    assert current.entry_id not in window._group_frames
+    assert window._history.get(current.entry_id) is None
+
+
+def test_excel_bounded_grid_uses_raw_text_when_too_large(window):
+    text = "\t".join("x" for _ in range(257))
+    assert app.excel.parse_cells(text) == []
+    assert len(app.excel.parse_cells("x\n" * 2000)) == 2000
+    assert app.excel.parse_cells("x\n" * 2001) == []
+    assert app.excel.parse_cells(("x\t" * 249 + "\n") * 101) == []
+    entry = window.add_clipboard_text(text, is_excel=True)
+    assert entry.entry_id in window._raw_ids and not entry.use_grid(window.current_split_options())
+    assert window._target_texts[entry.entry_id, 0] == text
+
+
+def test_excel_default_preview_shows_target_details_and_requires_confirmation(window, monkeypatch):
+    assert window._config.excel_preview
+    book = r"C:\fake\Workbook.xlsx"
+    preview = app.excel.PastePreview(43210, book, "Example", "$B$3", "C4", 2)
+    monkeypatch.setattr(app.excel, "preview_cells", Mock(return_value=preview))
+    write = Mock(return_value="ok")
+    monkeypatch.setattr(app.excel, "paste_cells", write)
+    window._paste_excel([["A", ""], ["", "D"]])
+    assert "Workbook.xlsx" in window._excel_label.text()
+    assert "Example" in window._excel_label.text()
+    assert "$B$3:C4" in window._excel_label.text()
+    assert "2 个空单元格" in window._excel_label.text()
+    write.assert_not_called()
+    window._confirm_excel()
+    write.assert_called_once_with([["A", ""], ["", "D"]], 43210, expected=preview)
+
+
+def test_click_only_edge_and_tray_reveal_without_reading(window, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from splitpaste import edge_dock
+
+    t = [0.]
+    cursor = [QPoint(-1200, -1200)]
+    monkeypatch.setattr(edge_dock, "monotonic", lambda: t[0])
+    monkeypatch.setattr(edge_dock, "QCursor", SimpleNamespace(pos=lambda: cursor[0]))
+    monkeypatch.setattr(edge_dock, "left_button_held", lambda: False)
+    monkeypatch.setattr(edge_dock, "_motion_enabled", lambda: False)
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    read = Mock()
+    monkeypatch.setattr(window, "load_from_clipboard", read)
+    window._edge.set_click_to_open(True)
+    window.show()
+    window._dock_buttons["left"].click()
+    dock = window._edge
+    dock._timer.stop()
+    assert dock.collapsed
+    cursor[0] = dock.handle.geometry().center()
+    dock._poll()
+    t[0] = 0.2
+    dock._poll()
+    assert dock.collapsed
+    dock.handle.reveal.emit()
+    assert not dock.collapsed and dock.side == "left"
+    dock._settle_closed(cursor[0])
+    window._toggle_visibility()
+    assert not dock.collapsed and dock.side == "left"
+    read.assert_not_called()
+    dock._settle_closed(cursor[0])
+    window._hotkey_split_and_show()
+    assert not dock.collapsed and dock.side == "left"
+    read.assert_called_once_with(force=True)
+    window._leave_edge()
+
+
+def test_offscreen_recovery_keeps_negative_monitor_layout():
+    from PySide6.QtCore import QPoint, QRect, QSize
+    from splitpaste.edge_dock import clamp_position
+
+    left = QRect(-1280, 0, 1280, 960)
+    right = QRect(0, 100, 1920, 980)
+    size = QSize(316, 480)
+    assert clamp_position(QPoint(-1200, 50), size, [left, right]) == QPoint(-1200, 50)
+    assert clamp_position(QPoint(3800, 1100), size, [left, right]) == QPoint(1604, 600)
+    assert clamp_position(QPoint(-3500, -100), size, [left, right]) == QPoint(-1280, 0)

@@ -167,6 +167,9 @@ class SettingsDialog(QDialog):
         self.chk_remember_pos = ThemeCheckBox("记住上次关闭时的窗口位置与尺寸")
         form_general.addRow("", self.chk_remember_pos)
 
+        self.chk_edge_click = ThemeCheckBox("贴边隐藏时只在点击影子后展开（防误触）")
+        form_general.addRow("", self.chk_edge_click)
+
         self.close_action_combo = ThemeComboBox()
         self.close_action_combo.addItem("最小化隐藏到托盘（关闭任务栏图标，不退出）", "minimize")
         self.close_action_combo.addItem("直接退出程序", "exit")
@@ -387,6 +390,7 @@ class SettingsDialog(QDialog):
         self.opacity_slider.setValue(int(round(cfg.opacity * 100)))
         self.chk_always_on_top.setChecked(cfg.always_on_top)
         self.chk_remember_pos.setChecked(cfg.remember_position)
+        self.chk_edge_click.setChecked(cfg.edge_click_to_open)
         close_idx = self.close_action_combo.findData(cfg.close_action)
         self.close_action_combo.setCurrentIndex(max(0, close_idx))
 
@@ -859,6 +863,7 @@ class SettingsDialog(QDialog):
             opacity=self.opacity_slider.value() / 100.0,
             always_on_top=self.chk_always_on_top.isChecked(),
             remember_position=self.chk_remember_pos.isChecked(),
+            edge_click_to_open=self.chk_edge_click.isChecked(),
             close_action=str(self.close_action_combo.currentData() or "minimize"),
             window_x=self._initial_config.window_x,
             window_y=self._initial_config.window_y,

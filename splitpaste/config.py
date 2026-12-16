@@ -20,6 +20,7 @@ class AppConfig:
     opacity: float = 1.0  # 0.5 ~ 1.0
     always_on_top: bool = True
     remember_position: bool = True
+    edge_click_to_open: bool = False
     close_action: str = "minimize"  # "minimize" | "exit"
     window_x: int | None = None
     window_y: int | None = None
@@ -49,7 +50,7 @@ class AppConfig:
     post_key: str = "tab"  # "tab" | "enter" | "down" | "right" | "none"
     click_delay_ms: int = 35
     paste_delay_ms: int = 60
-    excel_preview: bool = False
+    excel_preview: bool = True
 
     # Global hotkeys
     enable_hotkeys: bool = True
@@ -95,6 +96,7 @@ class AppConfig:
             opacity=opacity,
             always_on_top=bool(self.always_on_top),
             remember_position=bool(self.remember_position),
+            edge_click_to_open=self.edge_click_to_open is True,
             close_action=close_action,
             window_x=self.window_x if isinstance(self.window_x, int) else None,
             window_y=self.window_y if isinstance(self.window_y, int) else None,
@@ -139,6 +141,7 @@ def load_config(path: Path | None = None, *, notices: list[str] | None = None) -
         valid_names = {f.name for f in fields(AppConfig)}
         filtered = {k: v for k, v in raw.items() if k in valid_names}
         filtered.setdefault("split_tab", filtered.get("split_space", False))
+        filtered.setdefault("excel_preview", False)  # Keep the behavior of older settings files.
         if "ocr_engine" not in filtered and filtered.get("ocr_clipboard_image") is True:
             filtered["ocr_engine"] = "windows"
         config = AppConfig(**filtered).sanitized()

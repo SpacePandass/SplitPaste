@@ -399,7 +399,8 @@ class OcrTask(QRunnable):
     ) -> None:
         super().__init__()
         self.entry_id = entry_id
-        self.image = image.copy()
+        # QImage is implicitly shared; the OCR preparation owns any mutable copy.
+        self.image = QImage(image)
         self._engine = engine
         self._recognizer = recognizer
         self._cancel_event = cancel_event

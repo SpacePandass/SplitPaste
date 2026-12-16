@@ -51,6 +51,8 @@ def window(qt, monkeypatch):
     for module in (app, win_input):
         monkeypatch.setattr(module, "foreground_window", lambda: 43210)
         monkeypatch.setattr(module, "clipboard_sequence", lambda: 55)
+    monkeypatch.setattr(win_input, "external_window", lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(win_input, "window_focus", lambda hwnd: 0)
     monkeypatch.setattr(win_input, "modifiers_held", lambda: False)
     monkeypatch.setattr(win_input, "send_paste", Mock(return_value=True))
     monkeypatch.setattr(win_input, "send_post_key", Mock(return_value=True))
@@ -436,3 +438,88 @@ def test_clipboard_image_ocr_error_handling(window, qt, monkeypatch):
     assert entry.ocr_status == "error"
     assert "未下载高精度识别资源包" in entry.ocr_error
     assert len(window._flat_targets) == 1
+
+
+
+def test_ocr_pending_budget_delete_and_clear(window, qt, monkeypatch):
+    from splitpaste.media import Media
+
+    permit = threading.Event()
+    events = []
+    def recognize(img, **kwargs):
+        events.append(kwargs["cancel_event"])
+        assert permit.wait(1.5)
+        return ocr.OcrOutcome(text="A,B")
+
+    monkeypatch.setattr(ocr, "recognize_image", recognize)
+    monkeypatch.setattr(app, "OCR_MAX_PENDING", 2)
+    monkeypatch.setattr(app, "OCR_MAX_IMAGE_BYTES", 900)
+    monkeypatch.setattr(app, "OCR_MAX_PENDING_BYTES", 900)
+    def add(side, label):
+        img = QImage(side, side, QImage.Format_ARGB32)
+        img.fill(0xFFFFFFFF)
+        return window.add_clipboard_text(label, media=Media(image=img))
+
+    try:
+        running = add(10, "running")
+        pending = add(10, "pending")
+        full = add(10, "full")
+        too_large = add(30, "too large")
+        assert running.ocr_status == pending.ocr_status == "pending"
+        assert "队列已满" in full.ocr_error and "图片超过" in too_large.ocr_error
+        assert list(window._ocr_jobs) == [running.entry_id, pending.entry_id]
+        window._delete_history_entry(pending.entry_id)
+        assert pending.entry_id not in window._ocr_jobs
+        window._trigger_image_ocr(full.entry_id)
+        assert full.entry_id in window._ocr_jobs
+        window._clear_history()
+        assert window._ocr_jobs[running.entry_id][0].is_set()
+        assert len(window._ocr_jobs) == 1
+    finally:
+        permit.set()
+        assert window._ocr_pool.waitForDone(2200)
+        qt.processEvents()
+    assert len(events) == 1 and not window._ocr_jobs
+    assert not window._history.entries and not running.ocr_text
+
+
+def test_ocr_result_correction_rebuilds_only_affected_group(window, qt, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from splitpaste.media import Media
+
+    monkeypatch.setattr(ocr, "recognize_image", lambda *args, **kw: ocr.OcrOutcome(text="Old,Text"))
+    prior = window.add_clipboard_text("Other,Batch")
+    image = QImage(8, 8, QImage.Format_ARGB32)
+    image.fill(0xFFFFFFFF)
+    entry = window.add_clipboard_text("Image", media=Media(image=image))
+    assert window._ocr_pool.waitForDone(2200)
+    qt.processEvents()
+    prior_frame = window._group_frames[prior.entry_id][1]
+    entry.pasted_indices.add(1)
+    def edit_dialog():
+        dialog = window.findChild(app.QDialog)
+        dialog.findChild(app.QPlainTextEdit).setPlainText("Corrected,Entry")
+        dialog.accept()
+
+    QTimer.singleShot(0, edit_dialog)
+    window._edit_ocr_text(entry.entry_id)
+    assert entry.ocr_text == "Corrected,Entry"
+    assert not entry.pasted_indices
+    assert window._target_texts[entry.entry_id, 1] == "Corrected"
+    assert window._group_frames[prior.entry_id][1] is prior_frame
+
+
+def test_local_ocr_pack_enforces_size_and_deadline_and_cleans_stage(tmp_path, monkeypatch):
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("RapidOCR-json/RapidOCR-json.exe", b"test")
+        zf.writestr("RapidOCR-json/models/ppocr_keys_v1.txt", b"a\n")
+    _pin_test_zip(monkeypatch, archive)
+    data = tmp_path / "ocr"
+    monkeypatch.setattr(ocr_pack, "PACK_MAX_BYTES", 8)
+    with pytest.raises(ValueError, match="过大"):
+        ocr_pack.install_rapidocr_archive(archive, ocr_dir=data)
+    assert not list(data.iterdir())
+    with pytest.raises(TimeoutError, match="超时"):
+        ocr_pack.install_rapidocr_archive(archive, ocr_dir=data, deadline=ocr_pack.monotonic() - 1)
+    assert not list(data.iterdir())

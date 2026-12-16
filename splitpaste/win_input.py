@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from ctypes import wintypes
 
@@ -203,6 +204,17 @@ if IS_WINDOWS:
     user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
     user32.GetMonitorInfoW.restype = wintypes.BOOL
 
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    *((name, wintypes.HWND) for name in (
+                        "hwndActive", "hwndFocus", "hwndCapture", "hwndMenuOwner",
+                        "hwndMoveSize", "hwndCaret")),
+                    ("rcCaret", wintypes.RECT)]
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -366,6 +378,28 @@ def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
 
 def foreground_window() -> int:
     return (user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
+
+
+def external_window(hwnd: int) -> bool:
+    if not IS_WINDOWS or not hwnd:
+        return False
+    pid = wintypes.DWORD()
+    return bool(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value
+                and pid.value != os.getpid())
+
+
+def window_focus(hwnd: int) -> int:
+    """Return the observable native focused child, not an application field identifier."""
+    if not IS_WINDOWS or not hwnd:
+        return 0
+    thread_id = user32.GetWindowThreadProcessId(hwnd, None)
+    if not thread_id:
+        return 0
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)) or info.hwndActive != hwnd:
+        return 0
+    return info.hwndFocus or 0
 
 
 def clipboard_sequence() -> int:

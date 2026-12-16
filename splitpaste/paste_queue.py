@@ -20,6 +20,7 @@ class PasteJob:
     post_delay: int
     media: Media | None = None
     navigation_only: bool = False
+    focus_hwnd: int = 0
 
 
 class PasteQueue(QObject):
@@ -47,10 +48,18 @@ class PasteQueue(QObject):
         if len(self.jobs) == 1:
             self._start()
 
+    @staticmethod
+    def _target_error(job: PasteJob) -> str:
+        if job.hwnd != win_input.foreground_window() or not win_input.external_window(job.hwnd):
+            return "目标窗口已改变"
+        if job.focus_hwnd and win_input.window_focus(job.hwnd) != job.focus_hwnd:
+            return "目标窗口的输入焦点已变化或无法确认"
+        return ""
+
     def _start(self) -> None:
         job = self.jobs[0]
-        if not job.hwnd or job.hwnd != win_input.foreground_window():
-            self.cancel("目标窗口已改变")
+        if reason := self._target_error(job):
+            self.cancel(reason)
             return
         if not job.navigation_only and (job.text or job.media):
             clipboard = QApplication.clipboard()
@@ -77,8 +86,8 @@ class PasteQueue(QObject):
 
     def _step(self) -> None:
         job = self.jobs[0]
-        if job.hwnd != win_input.foreground_window():
-            self.cancel("目标窗口已改变")
+        if reason := self._target_error(job):
+            self.cancel(reason)
             return
         # Wait for the user's shortcut keys instead of synthesizing key-up events.
         if win_input.modifiers_held():
@@ -93,6 +102,9 @@ class PasteQueue(QObject):
             if (self.internal_sequence != win_input.clipboard_sequence()
                     or not QApplication.clipboard().ownsClipboard()):
                 self.cancel("剪贴板已被替换")
+                return
+            if reason := self._target_error(job):
+                self.cancel(reason)
                 return
             if not win_input.send_paste():
                 self.cancel("粘贴未完全发送", uncertain=True)
@@ -115,7 +127,7 @@ class PasteQueue(QObject):
         job = self.attention
         if job is None or action not in ("confirm", "navigate", "resend"):
             return False
-        if action != "confirm" and job.hwnd != win_input.foreground_window():
+        if action != "confirm" and self._target_error(job):
             return False
         if action == "navigate" and job.post_key == "none":
             return False

@@ -36,6 +36,21 @@ def dock_geometry(area: QRect, size: QSize, side: str, top: int, anchor: int) ->
     return QPoint(x, y), QRect(marker_x, marker_y, marker_width, marker_height)
 
 
+def clamp_position(point: QPoint, size: QSize, areas: list[QRect]) -> QPoint:
+    if not areas:
+        return point
+    center = point + QPoint(size.width() // 2, size.height() // 2)
+
+    def distance(area: QRect) -> int:
+        dx = max(0, area.left() - center.x(), center.x() - area.right())
+        dy = max(0, area.top() - center.y(), center.y() - area.bottom())
+        return dx * dx + dy * dy
+
+    area = min(areas, key=distance)
+    return QPoint(max(area.left(), min(point.x(), area.right() + 1 - size.width())),
+                  max(area.top(), min(point.y(), area.bottom() + 1 - size.height())))
+
+
 def drag_target(point: QPoint):
     screen = QGuiApplication.screenAt(point)
     if screen is None:
@@ -62,6 +77,7 @@ def _motion_enabled() -> bool:
 
 class EdgeHandle(QWidget):
     detach = Signal()
+    reveal = Signal()
 
     def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -83,6 +99,8 @@ class EdgeHandle(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.RightButton:
             self.detach.emit()
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self.reveal.emit()
         else:
             super().mouseReleaseEvent(event)
 
@@ -97,6 +115,9 @@ class EdgeDock(QObject):
         super().__init__(panel)
         self.panel = panel
         self.handle = EdgeHandle()
+        self.handle.reveal.connect(self.peek)
+        self.click_to_open = False
+        self._hold_until = 0.0
         panel.destroyed.connect(self.handle.deleteLater)
         self.side: str | None = None
         self.normal_position: QPoint | None = None
@@ -128,6 +149,7 @@ class EdgeDock(QObject):
 
     def dock(self, side: str, screen, anchor: int, normal_position: QPoint) -> None:
         self._cancel_motion()
+        self._hold_until = 0.0
         self.side = side
         self.normal_position = QPoint(normal_position)
         self._screen = screen
@@ -171,6 +193,19 @@ class EdgeDock(QObject):
                 self._layout()
                 self._armed = not self.handle.geometry().contains(QCursor.pos())
                 self.handle.show()
+
+    def set_click_to_open(self, enabled: bool) -> None:
+        self.click_to_open = enabled
+        self._deadline = None
+        self.handle.setToolTip(("点击" if enabled else "悬停或点击") + "展开 SplitPaste；右键取消贴边")
+
+    def peek(self) -> None:
+        """An explicit reveal must last long enough to move from the tray or edge."""
+        if self.active and not self._paused:
+            self._hold_until = monotonic() + 0.9
+            self._deadline = None
+            if self.collapsed or self._motion == "closing":
+                self._reveal()
 
     def set_opacity(self, opacity: float) -> None:
         self._opacity = opacity
@@ -303,16 +338,20 @@ class EdgeDock(QObject):
         in_panel = self._area.contains(pointer) and self.panel.frameGeometry().contains(pointer)
         held = left_button_held()
         if self._motion is not None:
-            if self._motion == "closing" and not self._forced_close and not held and (on_handle or in_panel):
+            reentered = (in_panel and not on_handle) if self.click_to_open else (on_handle or in_panel)
+            if self._motion == "closing" and not self._forced_close and not held and reentered:
                 self._reveal()  # Resume from the current position and opacity.
             return
         if self.collapsed and not on_handle:
             self._armed = True
-        ready = self._armed and on_handle if self.collapsed else not (in_panel or on_handle)
+        now = monotonic()
+        if self.collapsed:
+            ready = self._armed and on_handle and not self.click_to_open
+        else:
+            ready = now >= self._hold_until and not (in_panel or on_handle)
         if not ready or held:
             self._deadline = None
             return
-        now = monotonic()
         if self._deadline is None:
             self._deadline = now + (self.HOVER_DELAY if self.collapsed else self.LEAVE_DELAY)
         elif now >= self._deadline:
