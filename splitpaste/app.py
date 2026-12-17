@@ -6,6 +6,7 @@ import ctypes
 import random
 import sys
 import threading
+import time
 import zlib
 from datetime import datetime
 from ctypes import wintypes
@@ -94,6 +95,7 @@ OCR_MAX_SIDE = 4096
 OCR_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 OCR_MAX_PENDING_BYTES = 48 * 1024 * 1024
 OCR_MAX_PENDING = 4
+QUIT_OCR_WAIT_SECONDS = 2.5
 
 TargetKey = tuple[str, int]  # (entry_id, item_index)
 
@@ -221,11 +223,13 @@ class SplitPasteWindow(QWidget):
         self._hotkey_error = ""
         self._storage_errors: set[str] = set()
         self._hotkeys_registered = False
+        self._shortcut_recording = False
         self._post_key_buttons: dict[str, QPushButton] = {}
         self._settings_dialog: QDialog | None = None
         self._excel_preview_data: tuple[list[list[str]], excel.PastePreview] | None = None
         self._anim_group: QParallelAnimationGroup | None = None
         self._is_exiting = False
+        self._quit_ocr_deadline: float | None = None
         self._rest_pos: QPoint | None = None
         self._ocr_jobs: dict[str, tuple[threading.Event, int]] = {}
         self._ocr_running: str | None = None
@@ -840,6 +844,10 @@ class SplitPasteWindow(QWidget):
                 self._rebuild_history_view()
                 self._set_status("设置已应用" if "设置" in self._storage_errors else "设置已保存并应用")
         finally:
+            if self._shortcut_recording:
+                self._shortcut_recording = False
+                if not self._is_exiting:
+                    self._apply_hotkeys()
             self._settings_dialog = None
             dialog.deleteLater()
             self._apply_window_style()
@@ -896,6 +904,7 @@ class SplitPasteWindow(QWidget):
         self._refresh_warnings()
 
     def _toggle_shortcut_recording(self, active: bool) -> None:
+        self._shortcut_recording = active
         if active:
             self._unregister_hotkeys()
         elif not self._is_exiting:
@@ -1575,6 +1584,10 @@ class SplitPasteWindow(QWidget):
         try:
             yield
         finally:
+            if self._shortcut_recording:
+                self._shortcut_recording = False
+                if not self._is_exiting:
+                    self._apply_hotkeys()
             self._settings_dialog = None
             dialog.deleteLater()
             self._apply_window_style()
@@ -2382,15 +2395,24 @@ class SplitPasteWindow(QWidget):
         self._ocr_pool.clear()
         ocr.shutdown_ocr_engines()
         self._unregister_hotkeys()
-        self.tray_icon.hide()
+        if hasattr(self, "tray_icon"):
+            self.tray_icon.hide()
         self.hide()
+        self._quit_ocr_deadline = time.monotonic() + QUIT_OCR_WAIT_SECONDS
         self._finish_quit_when_ocr_idle()
 
     def _finish_quit_when_ocr_idle(self) -> None:
         if self._ocr_pool.activeThreadCount():
-            QTimer.singleShot(50, self._finish_quit_when_ocr_idle)
-        else:
-            QApplication.quit()
+            deadline = self._quit_ocr_deadline
+            if deadline is None or time.monotonic() < deadline:
+                QTimer.singleShot(50, self._finish_quit_when_ocr_idle)
+                return
+            get_logger(__name__).error(
+                "Timed out waiting %.1fs for %d OCR thread(s) on exit; forcing quit",
+                QUIT_OCR_WAIT_SECONDS,
+                self._ocr_pool.activeThreadCount(),
+            )
+        QApplication.quit()
 
     def _quit_app(self) -> None:
         if self._is_exiting:
@@ -2510,4 +2532,8 @@ def run() -> int:
         notices.append("单实例唤醒不可用，请从托盘打开 · 详见 startup.log")
     if notices:
         QTimer.singleShot(250, lambda: window._set_status(" · ".join(notices)))
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        server.close()
+        lock.unlock()

@@ -96,6 +96,10 @@ class ShortcutEdit(QLineEdit):
         self._finish_recording()
         super().focusOutEvent(event)
 
+    def hideEvent(self, event):
+        self._finish_recording()
+        super().hideEvent(event)
+
     def event(self, event):
         if getattr(self, "_recording", False) and event.type() == QEvent.Type.ShortcutOverride:
             event.accept()
@@ -187,6 +191,7 @@ class SettingsDialog(QDialog):
         self._initial_config = replace(config)
         self._result_config = replace(config)
         self._auto_start_initial = config.auto_start
+        self._shortcut_buttons: list[QPushButton] = []
         self._main_appearance = Appearance.from_value(config.main_appearance)
         self._settings_appearance = Appearance.from_value(config.settings_appearance)
         self._saved_presets: list[CustomThemePreset] = [
@@ -1224,13 +1229,16 @@ class SettingsDialog(QDialog):
         button.setToolTip("按下组合键完成，Esc 取消")
         button.clicked.connect(editor.begin_recording)
         editor.recording_changed.connect(lambda active: button.setText("请按键…" if active else "录制"))
-        self.chk_enable_hotkeys.toggled.connect(button.setEnabled)
+        button.setEnabled(self.chk_enable_hotkeys.isChecked())
+        self._shortcut_buttons.append(button)
         row.addWidget(button)
         return row
 
     def _on_toggle_hotkeys_enabled(self, enabled: bool) -> None:
         self.hotkey_next_edit.setEnabled(enabled)
         self.hotkey_split_edit.setEnabled(enabled)
+        for button in self._shortcut_buttons:
+            button.setEnabled(enabled)
 
     def sync_auto_start(self, registration: str | None) -> None:
         if registration is None:

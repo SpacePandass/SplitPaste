@@ -670,19 +670,21 @@ def test_excel_target_guard(monkeypatch):
     get_window = Mock(return_value=None)
     monkeypatch.setattr(excel, "_excel_window", get_window)
     assert "请先" in excel.paste_cells([["A"]], 42)
-    target = SimpleNamespace(MergeCells=False, Value2=None)
+    target = SimpleNamespace(MergeCells=False, NumberFormat="General", Value2=None)
     sheet = Mock()
     sheet.Range.return_value = target
     cell = SimpleNamespace(Row=5, Column=26, Address="$Z$5", Worksheet=sheet)
     get_window.return_value = SimpleNamespace(ActiveCell=cell)
     monkeypatch.setattr(win_input, "foreground_window", lambda: 43)
-    rows = [["001", "=2+3"], ["", "D"]]
+    rows = [["001", "=2+3"], ["", "'D"]]
     assert "取消" in excel.paste_cells(rows, 42)
+    assert target.NumberFormat == "General"
     assert target.Value2 is None
     monkeypatch.setattr(win_input, "foreground_window", lambda: 42)
     assert "已写入" in excel.paste_cells(rows, 42)
     sheet.Range.assert_called_with("$Z$5", "AA6")
-    assert target.Value2 == (("'001", "'=2+3"), (None, "'D"))
+    assert target.NumberFormat == "@"
+    assert target.Value2 == (("001", "=2+3"), (None, "'D"))
 
 
 def test_excel_preview_declines_changed_sheet_without_writing(monkeypatch):
@@ -1381,3 +1383,53 @@ def test_key_value_preset_uses_newlines_and_leaves_excel_grid_intact(window):
         assert excel_entry.grid_rows(options) == [["Key: value", "0001"]]
     finally:
         dialog.deleteLater()
+
+
+def test_quit_forces_exit_when_ocr_thread_exceeds_timeout(window, qt, monkeypatch):
+    import time
+
+    quit_mock = Mock()
+    monkeypatch.setattr(app, "QUIT_OCR_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(window._ocr_pool, "activeThreadCount", lambda: 1)
+    monkeypatch.setattr(app.QApplication, "quit", quit_mock, raising=False)
+
+    window._finalize_quit()
+    quit_mock.assert_not_called()
+    deadline = time.monotonic() + 0.5
+    while not quit_mock.called and time.monotonic() < deadline:
+        qt.processEvents()
+        time.sleep(0.01)
+    quit_mock.assert_called_once()
+
+
+def test_shortcut_record_buttons_follow_initial_hotkey_toggle(window):
+    dialog = app.SettingsDialog(AppConfig(auto_listen=False, enable_hotkeys=False))
+    try:
+        assert len(dialog._shortcut_buttons) == 2
+        assert all(not btn.isEnabled() for btn in dialog._shortcut_buttons)
+        dialog.chk_enable_hotkeys.setChecked(True)
+        assert all(btn.isEnabled() for btn in dialog._shortcut_buttons)
+        dialog.chk_enable_hotkeys.setChecked(False)
+        assert all(not btn.isEnabled() for btn in dialog._shortcut_buttons)
+    finally:
+        dialog.deleteLater()
+
+
+def test_recording_resumes_hotkeys_if_settings_closes_abnormally(window, monkeypatch):
+    unregister = Mock()
+    resume = Mock()
+    monkeypatch.setattr(window, "_unregister_hotkeys", unregister)
+    monkeypatch.setattr(window, "_apply_hotkeys", resume)
+
+    def abrupt_close(dialog):
+        editor = dialog.hotkey_next_edit
+        editor.setEnabled(True)
+        editor.begin_recording()
+        unregister.assert_called_once()
+        # Simulate dialog closing without focusOutEvent/hideEvent firing recording_changed(False).
+        return app.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(app.SettingsDialog, "exec", abrupt_close)
+    window.open_settings()
+    assert not window._shortcut_recording
+    resume.assert_called_once()

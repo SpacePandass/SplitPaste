@@ -307,11 +307,12 @@ def paste_cells(rows: list[list[str]], hwnd: int, *, expected: PastePreview | No
             return "工作簿、工作表或目标单元格已改变，未写入"
         if target.MergeCells is not False:
             return "目标包含合并单元格，已取消"
-        # Excel's Value2 setter consumes exactly one text-prefix apostrophe.
-        # Keep the target's formatting and preserve original leading apostrophes.
-        values = tuple(tuple("'" + value if value else None for value in row) for row in rows)
+        # Format target cells as Text first so raw strings keep leading zeroes,
+        # formula-like prefixes, and literal apostrophes without adding a "'" prefix.
+        values = tuple(tuple(value if value else None for value in row) for row in rows)
         if hwnd != win_input.foreground_window():
             return "目标窗口已改变，已取消"
+        target.NumberFormat = "@"
         target.Value2 = values
         return f"已写入 Excel · {len(rows)} 行 × {len(rows[0])} 列"
     except _ExcelRangeOutOfBounds:
