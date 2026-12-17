@@ -44,6 +44,7 @@ def window(qt, monkeypatch):
         monkeypatch.setattr(module, "foreground_window", lambda: 43210)
         monkeypatch.setattr(module, "clipboard_sequence", lambda: 55)
     monkeypatch.setattr(win_input, "external_window", lambda hwnd: bool(hwnd))
+    monkeypatch.setattr(win_input, "window_requires_elevation", lambda hwnd: False)
     monkeypatch.setattr(win_input, "window_focus", lambda hwnd: 0)
     monkeypatch.setattr(win_input, "modifiers_held", lambda: False)
     monkeypatch.setattr(win_input, "send_paste", Mock(return_value=True))
@@ -1518,3 +1519,238 @@ def test_view_raw_uses_panel_modal_and_pauses_edge_dock(window, monkeypatch):
     assert "1 / 1" in observed["labels"]
     assert pause_calls == [True, False]
     assert window._settings_dialog is None
+
+
+def test_inline_search_hover_animation_and_clear_button(window):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtTest import QTest
+
+    sw = window.search_widget
+    collapsed_width = sw.width()
+    assert not sw.expanded
+    assert sw._stack.currentWidget() is sw.search_btn
+
+    sw.enterEvent(QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    assert sw.expanded
+    assert sw._stack.currentWidget() is sw.input_box
+    QTest.qWait(230)
+    assert sw.width() > collapsed_width
+
+    sw.line_edit.setText("alpha")
+    sw.leaveEvent(QEvent(QEvent.Type.Leave))
+    QTest.qWait(220)
+    assert sw.expanded and sw.text() == "alpha"
+
+    sw.clear_btn.click()
+    assert sw.text() == ""
+    sw.clear_btn.click()
+    QTest.qWait(220)
+    assert not sw.expanded
+    assert sw._stack.currentWidget() is sw.search_btn
+    assert sw.width() == collapsed_width
+
+
+def test_inline_search_filters_candidates_and_restores_on_clear(window):
+    from splitpaste.media import Media
+
+    older = window.add_clipboard_text("alpha,target-item,omega")
+    older.collapsed = True
+    files = Media(paths=(r"C:\Projects\Budget\q4.xlsx",))
+    file_entry = window.add_clipboard_text(files.label, media=files)
+    latest = window.add_clipboard_text("hello,world")
+    window._rebuild_history_view()
+    assert (older.entry_id, 1) not in window._card_buttons
+
+    window.search_widget.line_edit.setText("target")
+    assert set(window._card_buttons.keys()) == {(older.entry_id, 1)}
+    assert older.collapsed is True
+    assert window._no_match_hint is None
+
+    window.paste_target(older.entry_id, 1)
+    assert len(window._queue.jobs) == 1
+    assert window._queue.jobs[0].text == "target-item"
+    window._queue.cancel()
+
+    window.search_widget.line_edit.setText("budget")
+    assert set(window._card_buttons.keys()) == {(file_entry.entry_id, 0)}
+
+    window.search_widget.line_edit.setText("no-such-match")
+    assert not window._card_buttons
+    assert window._no_match_hint is not None
+
+    window.search_widget.clear_btn.click()
+    assert window._no_match_hint is None
+    assert (latest.entry_id, 0) in window._card_buttons
+    assert (older.entry_id, 1) not in window._card_buttons
+
+
+def test_inline_search_focus_toggles_activation_and_edge_pause(window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    pause_calls = []
+    activated = []
+    monkeypatch.setattr(window._edge, "pause", lambda paused: pause_calls.append(paused))
+    monkeypatch.setattr(win_input, "activate_window", lambda hwnd: activated.append(hwnd) or True)
+
+    window.search_widget.expand(focus=False)
+    assert window._search_focus_active is False
+    assert not activated
+
+    QTest.mouseClick(window.search_widget.line_edit, Qt.MouseButton.LeftButton)
+    assert window._search_focus_active is True
+    assert len(activated) == 1
+    assert pause_calls == [True]
+
+    window._on_search_focus_changed(False)
+    assert window._search_focus_active is False
+    assert pause_calls == [True, False]
+
+
+def test_truncated_card_hover_shows_full_preview_popup(window):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+
+    long_text = "https://example.com/" + "segment-" * 30 + "end"
+    entry = window.add_clipboard_text(f"short,{long_text}")
+    window.resize(350, 480)
+    window.show()
+    app.QApplication.processEvents() if hasattr(app.QApplication, "processEvents") else None
+
+    short_card = window._card_buttons[(entry.entry_id, 0)]
+    long_card = window._card_buttons[(entry.entry_id, 1)]
+    short_card.resize(260, 36)
+    long_card.resize(260, 36)
+
+    assert not short_card.is_truncated
+    assert long_card.is_truncated
+
+    enter = QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10))
+    short_card.enterEvent(enter)
+    assert not window._preview_timer.isActive()
+    assert not window._card_preview.isVisible()
+
+    long_card.enterEvent(enter)
+    assert window._preview_timer.isActive()
+    window._show_card_preview()
+    assert window._card_preview.isVisible()
+    assert window._card_preview.text_view.toPlainText() == long_text
+
+    long_card.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert not window._card_preview.isVisible()
+
+
+def test_multiline_and_oversized_card_preview(window):
+    window._config.split_newline = False
+    window._config.split_comma = True
+    multiline = "第一行内容\n第二行内容\n第三行内容\n第四行内容"
+    entry = window.add_clipboard_text(multiline)
+    window.show()
+
+    card = window._card_buttons[(entry.entry_id, 0)]
+    card.resize(260, 36)
+    assert card.is_truncated
+
+    window._preview_card = card
+    window._show_card_preview()
+    assert window._card_preview.isVisible()
+    assert window._card_preview.text_view.toPlainText() == multiline
+    line_h = window._card_preview.text_view.fontMetrics().lineSpacing()
+    assert window._card_preview.height() >= 4 * line_h
+    window._hide_card_preview()
+
+    huge = "x" * (app.MAX_CARD_PREVIEW_CHARS + 50)
+    window._card_preview.show_for_card(huge, card, window, "")
+    shown = window._card_preview.text_view.toPlainText()
+    assert shown.startswith("x" * app.MAX_CARD_PREVIEW_CHARS)
+    assert "查看原文" in shown
+    window._hide_card_preview()
+
+
+def test_card_edit_button_opens_styled_dialog_and_matches_alt_click(window):
+    from PySide6.QtCore import QTimer
+    from splitpaste.media import Media
+
+    entry = window.add_clipboard_text("alpha,beta")
+    file_entry = window.add_clipboard_text("report.pdf", media=Media(paths=(r"C:\report.pdf",)))
+
+    text_card = window._card_buttons[(entry.entry_id, 1)]
+    file_card = window._card_buttons[(file_entry.entry_id, 0)]
+    assert text_card.edit_btn is not None
+    assert text_card.edit_btn.objectName() == "CardEditBtn"
+    assert file_card.edit_btn is None
+
+    seen = {}
+
+    def edit():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        box = dialog.findChild(app.QDialogButtonBox)
+        ok_btn = box.button(app.QDialogButtonBox.StandardButton.Ok)
+        cancel_btn = box.button(app.QDialogButtonBox.StandardButton.Cancel)
+        seen["ok"] = (ok_btn.text(), ok_btn.objectName())
+        seen["cancel"] = (cancel_btn.text(), cancel_btn.objectName())
+        dialog.findChild(app.QPlainTextEdit).setPlainText("beta-updated")
+        dialog.accept()
+
+    QTimer.singleShot(0, edit)
+    text_card.edit_btn.click()
+    assert seen["ok"] == ("保存", "PrimaryActionBtn")
+    assert seen["cancel"] == ("取消", "SecondaryActionBtn")
+    assert window._target_texts[(entry.entry_id, 1)] == "beta-updated"
+    assert entry.raw_text == "alpha,beta"
+    win_input.send_paste.assert_not_called()
+
+
+def test_elevated_target_shows_permission_status_and_copies_to_clipboard(window, monkeypatch):
+    monkeypatch.setattr(win_input, "window_requires_elevation", lambda hwnd: True)
+    entry = window.add_clipboard_text("secret-token,second")
+
+    window.paste_next_item()
+
+    clipboard = app.QApplication.clipboard()
+    assert clipboard.setMimeData.call_count == 1
+    assert clipboard.setMimeData.call_args.args[0].text() == "secret-token"
+    assert not window._queue.jobs
+    assert window._queue.attention is None
+    assert not entry.pasted_indices
+    win_input.send_paste.assert_not_called()
+    win_input.send_post_key.assert_not_called()
+    assert "权限不足" in window.status_label.text()
+    assert "管理员" in window.status_label.text()
+    assert "Ctrl+V" in window.status_label.toolTip()
+
+
+def test_window_requires_elevation_detection(monkeypatch):
+    monkeypatch.setattr(win_input, "IS_WINDOWS", True)
+    monkeypatch.setattr(win_input, "is_current_process_elevated", lambda: False)
+
+    def fake_get_pid(hwnd, pid_ptr):
+        pid_ptr._obj.value = 99999
+        return 1
+
+    monkeypatch.setattr(win_input.user32, "GetWindowThreadProcessId", fake_get_pid)
+    monkeypatch.setattr(win_input.kernel32, "CloseHandle", lambda h: True)
+
+    # Case 1: OpenProcess denied (protected / SYSTEM / elevated process)
+    monkeypatch.setattr(win_input.kernel32, "OpenProcess", lambda access, inherit, pid: 0)
+    monkeypatch.setattr(win_input.ctypes, "get_last_error", lambda: win_input.ERROR_ACCESS_DENIED)
+    assert win_input.window_requires_elevation(1234) is True
+
+    # Case 2: OpenProcess succeeds, token query returns elevated=True
+    monkeypatch.setattr(win_input.kernel32, "OpenProcess", lambda access, inherit, pid: 777)
+    monkeypatch.setattr(win_input, "_process_elevation_state", lambda h: (True, 0))
+    assert win_input.window_requires_elevation(1234) is True
+
+    # Case 3: OpenProcess succeeds, OpenProcessToken denied with ERROR_ACCESS_DENIED
+    monkeypatch.setattr(win_input, "_process_elevation_state", lambda h: (None, win_input.ERROR_ACCESS_DENIED))
+    assert win_input.window_requires_elevation(1234) is True
+
+    # Case 4: Normal non-elevated target process
+    monkeypatch.setattr(win_input, "_process_elevation_state", lambda h: (False, 0))
+    assert win_input.window_requires_elevation(1234) is False
+
+    # Case 5: Current SplitPaste process is already elevated
+    monkeypatch.setattr(win_input, "is_current_process_elevated", lambda: True)
+    assert win_input.window_requires_elevation(1234) is False

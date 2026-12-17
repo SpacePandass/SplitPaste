@@ -82,6 +82,15 @@ class PasteQueue(QObject):
             if not clipboard.ownsClipboard() or (not job.media and clipboard.text() != job.text):
                 self.cancel("剪贴板写入失败")
                 return
+        if win_input.window_requires_elevation(job.hwnd):
+            copied = not job.navigation_only and bool(job.text or job.media)
+            reason = (
+                "权限不足，无法自动粘贴到管理员窗口（已复制，请手动 Ctrl+V 或以管理员运行）"
+                if copied
+                else "权限不足，无法向管理员窗口发送按键（请以管理员身份运行 SplitPaste）"
+            )
+            self.cancel(reason)
+            return
         self.timer.start(job.click_delay)
 
     def _step(self) -> None:

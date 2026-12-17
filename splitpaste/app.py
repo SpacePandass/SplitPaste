@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import random
 import sys
 import threading
@@ -23,13 +24,14 @@ from PySide6.QtCore import (
     QPoint,
     QSize,
     QPropertyAnimation,
+    QVariantAnimation,
     Qt,
     QThreadPool,
     QTimer,
     Signal,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon, QPixmap
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -50,6 +52,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizeGrip,
     QSizePolicy,
+    QStackedLayout,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -73,6 +76,7 @@ from splitpaste.i18n import tr
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
+    MA_ACTIVATE,
     MA_NOACTIVATE,
     WM_HOTKEY,
     WM_MOUSEACTIVATE,
@@ -98,6 +102,92 @@ OCR_MAX_PENDING = 4
 QUIT_OCR_WAIT_SECONDS = 2.5
 
 TargetKey = tuple[str, int]  # (entry_id, item_index)
+MAX_CARD_PREVIEW_CHARS = 4000
+
+
+class CardPreviewPopup(QFrame):
+    """Non-activating floating preview for truncated candidate card text."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.setObjectName("CardPreviewPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(0)
+        self.text_view = QPlainTextEdit(self)
+        self.text_view.setObjectName("CardPreviewText")
+        self.text_view.setReadOnly(True)
+        self.text_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.text_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.text_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.text_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.text_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.text_view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.text_view.document().setDocumentMargin(0)
+        layout.addWidget(self.text_view)
+
+    def show_for_card(self, text: str, card: QWidget, host: QWidget, stylesheet: str) -> None:
+        display = text
+        if len(display) > MAX_CARD_PREVIEW_CHARS:
+            display = f"{display[:MAX_CARD_PREVIEW_CHARS]}\n…（共 {len(text):,} 字符，点击「查看原文」浏览全部）"
+        self.setStyleSheet(stylesheet)
+        self.ensurePolished()
+        self.text_view.ensurePolished()
+        self.text_view.setPlainText(display)
+
+        card_top_left = card.mapToGlobal(QPoint(0, 0))
+        card_center = card.mapToGlobal(card.rect().center())
+        screen = QGuiApplication.screenAt(card_center) or host.screen() or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else host.frameGeometry()
+
+        max_popup_w = min(460, max(280, area.width() // 3))
+        max_popup_h = min(420, max(160, int(area.height() * 0.6)))
+
+        measure = QTextDocument()
+        measure.setDefaultFont(self.text_view.font())
+        measure.setDocumentMargin(0)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        measure.setDefaultTextOption(opt)
+        measure.setPlainText(display)
+        measure.setTextWidth(-1)
+        ideal_w = math.ceil(measure.idealWidth()) + 12
+        content_w = min(max_popup_w - 24, max(220, ideal_w))
+        measure.setTextWidth(content_w)
+        line_h = max(18, self.text_view.fontMetrics().lineSpacing())
+        doc_h = math.ceil(measure.size().height())
+        content_h = min(max_popup_h - 18, max(line_h, doc_h + 10))
+
+        popup_w = content_w + 24
+        popup_h = content_h + 18
+        self.resize(popup_w, popup_h)
+
+        host_rect = host.frameGeometry()
+        gap = 8
+        if host_rect.left() - gap - popup_w >= area.left():
+            x = host_rect.left() - gap - popup_w
+            y = card_top_left.y()
+        elif host_rect.right() + gap + popup_w <= area.right():
+            x = host_rect.right() + gap
+            y = card_top_left.y()
+        else:
+            x = max(area.left(), min(card_top_left.x(), area.right() - popup_w + 1))
+            below_y = card_top_left.y() + card.height() + 6
+            if below_y + popup_h <= area.bottom():
+                y = below_y
+            else:
+                y = card_top_left.y() - popup_h - 6
+        y = max(area.top(), min(y, area.bottom() - popup_h + 1))
+        self.move(x, y)
+        self.show()
 
 
 class ItemCardButton(QPushButton):
@@ -105,6 +195,8 @@ class ItemCardButton(QPushButton):
 
     right_clicked = Signal(str, int)
     edit_requested = Signal(str, int)
+    hover_entered = Signal(object)
+    hover_left = Signal(object)
 
     def __init__(
         self,
@@ -125,6 +217,10 @@ class ItemCardButton(QPushButton):
         self.full_text = text
         self._editable = editable
         self._icons = icons
+        self.edit_btn: QPushButton | None = None
+        self._is_truncated = False
+        self._preview_text = "" if thumbnail is not None else ("\n".join(media.paths) if media else text)
+        self._has_multi_media = bool(media and thumbnail is None and len(media.paths) > 1)
         self.setIconSize(QSize(15, 15))
         self.setObjectName("ItemCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -142,6 +238,14 @@ class ItemCardButton(QPushButton):
             self.setToolTip("\n".join((hint, *media.paths)))
         self.set_state(state)
 
+    @property
+    def is_truncated(self) -> bool:
+        return self._is_truncated
+
+    @property
+    def preview_text(self) -> str:
+        return self._preview_text
+
     def set_state(self, state: str) -> None:
         if self.property("state") == state:
             return
@@ -157,12 +261,34 @@ class ItemCardButton(QPushButton):
 
     def _update_preview(self) -> None:
         inset = 29 + self.iconSize().width()
+        available = max(1, self.width() - inset)
         text = " ".join(self.full_text[:256].splitlines()) or "（空项，仅执行跳格动作）"
-        preview = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
-                                               max(1, self.width() - inset))
+        preview = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, available)
+        self._is_truncated = bool(self._preview_text) and (
+            preview != text
+            or len(self.full_text) > 256
+            or "\n" in self.full_text
+            or "\r" in self.full_text
+            or self._has_multi_media
+        )
         self.setText(preview.replace("&", "&&"))
 
+    def event(self, event) -> bool:  # type: ignore[override]
+        if event.type() == QEvent.Type.ToolTip and self._is_truncated and self._preview_text:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        super().enterEvent(event)
+        self.hover_entered.emit(self)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        super().leaveEvent(event)
+        self.hover_left.emit(self)
+
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        self.hover_left.emit(self)
         if (self._editable and event.button() == Qt.MouseButton.LeftButton
                 and event.modifiers() & Qt.KeyboardModifier.AltModifier):
             event.accept()
@@ -173,6 +299,192 @@ class ItemCardButton(QPushButton):
             event.accept()
             return
         super().mousePressEvent(event)
+
+
+class _SearchLineEdit(QLineEdit):
+    """Line edit that reports focus transitions, clicks, and Escape key to its container."""
+
+    focus_changed = Signal(bool)
+    escape_pressed = Signal()
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        self.clicked.emit()
+        super().mousePressEvent(event)
+
+    def focusInEvent(self, event) -> None:  # type: ignore[override]
+        super().focusInEvent(event)
+        self.focus_changed.emit(True)
+
+    def focusOutEvent(self, event) -> None:  # type: ignore[override]
+        super().focusOutEvent(event)
+        self.focus_changed.emit(False)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if event.key() == Qt.Key.Key_Escape:
+            self.escape_pressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class InlineSearchWidget(QWidget):
+    """Footer search button that smoothly expands into an inline filter box on hover."""
+
+    query_changed = Signal(str)
+    focus_changed = Signal(bool)
+    focus_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._expanded = False
+        self._expanded_width = 176
+
+        self._stack = QStackedLayout(self)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._stack.setSpacing(0)
+
+        self.search_btn = QPushButton("查找", self)
+        self.search_btn.setObjectName("SecondaryActionBtn")
+        self.search_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.setToolTip("悬停展开搜索框，输入后自动筛选候选栏")
+        self.search_btn.clicked.connect(lambda: self.expand(focus=True))
+        self._stack.addWidget(self.search_btn)
+
+        self.input_box = QFrame(self)
+        self.input_box.setObjectName("InlineSearchBox")
+        box_layout = QHBoxLayout(self.input_box)
+        box_layout.setContentsMargins(0, 0, 2, 0)
+        box_layout.setSpacing(2)
+
+        self.line_edit = _SearchLineEdit(self.input_box)
+        self.line_edit.setObjectName("InlineSearchInput")
+        self.line_edit.setMaxLength(128)
+        self.line_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.line_edit.setPlaceholderText("搜索历史…")
+        self.line_edit.textChanged.connect(self.query_changed.emit)
+        self.line_edit.focus_changed.connect(self._on_input_focus_changed)
+        self.line_edit.escape_pressed.connect(lambda: self.clear_search(collapse=True))
+        self.line_edit.clicked.connect(self.focus_requested.emit)
+        box_layout.addWidget(self.line_edit, stretch=1)
+
+        self.clear_btn = QPushButton("×", self.input_box)
+        self.clear_btn.setObjectName("InlineSearchClearBtn")
+        self.clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_btn.setFixedSize(22, 22)
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.setToolTip("清空搜索")
+        self.clear_btn.clicked.connect(self._on_clear_clicked)
+        box_layout.addWidget(self.clear_btn)
+
+        self._stack.addWidget(self.input_box)
+        self._stack.setCurrentWidget(self.search_btn)
+
+        self._collapsed_width = max(48, self.search_btn.sizeHint().width())
+        self.setFixedHeight(28)
+        self.setFixedWidth(self._collapsed_width)
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(lambda value: self.setFixedWidth(int(round(value))))
+        self._anim.finished.connect(self._on_anim_finished)
+
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.setSingleShot(True)
+        self._collapse_timer.setInterval(160)
+        self._collapse_timer.timeout.connect(self.collapse)
+
+    @property
+    def expanded(self) -> bool:
+        return self._expanded
+
+    def text(self) -> str:
+        return self.line_edit.text()
+
+    def apply_language(self, lang: str) -> None:
+        self.search_btn.setText(tr("search_btn", lang))
+        self.line_edit.setPlaceholderText(tr("search_placeholder", lang))
+        self.clear_btn.setToolTip(tr("search_clear_tip", lang))
+        self._collapsed_width = max(48, self.search_btn.sizeHint().width())
+        if not self._expanded and self._anim.state() != QVariantAnimation.State.Running:
+            self.setFixedWidth(self._collapsed_width)
+
+    def set_expanded_width(self, width: int) -> None:
+        self._expanded_width = max(136, int(width))
+        if self._expanded and self._anim.state() != QVariantAnimation.State.Running:
+            self.setFixedWidth(self._expanded_width)
+
+    def input_contains_global(self, global_pos: QPoint) -> bool:
+        if not self._expanded or not self.line_edit.isVisible():
+            return False
+        return self.line_edit.rect().contains(self.line_edit.mapFromGlobal(global_pos))
+
+    def _animate_to(self, target_width: int, duration: int) -> None:
+        self._anim.stop()
+        start = self.width()
+        if start == target_width:
+            self._on_anim_finished()
+            return
+        self._anim.setDuration(duration)
+        self._anim.setStartValue(float(start))
+        self._anim.setEndValue(float(target_width))
+        self._anim.start()
+
+    def _on_anim_finished(self) -> None:
+        if not self._expanded:
+            self._stack.setCurrentWidget(self.search_btn)
+            self.setFixedWidth(self._collapsed_width)
+
+    def expand(self, *, focus: bool = False) -> None:
+        self._collapse_timer.stop()
+        if not self._expanded:
+            self._expanded = True
+            self._stack.setCurrentWidget(self.input_box)
+            self._animate_to(self._expanded_width, duration=180)
+        if focus:
+            self.focus_requested.emit()
+
+    def collapse(self, *, force: bool = False) -> None:
+        self._collapse_timer.stop()
+        if not force and (self.line_edit.text() or self.line_edit.hasFocus()):
+            return
+        if not self._expanded:
+            return
+        self._expanded = False
+        self._animate_to(self._collapsed_width, duration=160)
+
+    def clear_focus(self) -> None:
+        if self.line_edit.hasFocus():
+            self.line_edit.clearFocus()
+
+    def clear_search(self, *, collapse: bool = False) -> None:
+        if self.line_edit.text():
+            self.line_edit.clear()
+        self.clear_focus()
+        if collapse:
+            self.collapse(force=True)
+
+    def _on_clear_clicked(self) -> None:
+        had_text = bool(self.line_edit.text())
+        self.clear_search(collapse=not had_text)
+
+    def _on_input_focus_changed(self, focused: bool) -> None:
+        self.input_box.setProperty("focused", focused)
+        self.input_box.style().unpolish(self.input_box)
+        self.input_box.style().polish(self.input_box)
+        self.focus_changed.emit(focused)
+        if not focused and not self.line_edit.text() and not self.underMouse():
+            self._collapse_timer.start()
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        super().enterEvent(event)
+        self.expand(focus=False)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        super().leaveEvent(event)
+        if not self.line_edit.text() and not self.line_edit.hasFocus():
+            self._collapse_timer.start()
 
 
 class SplitPasteWindow(QWidget):
@@ -199,6 +511,9 @@ class SplitPasteWindow(QWidget):
         self._group_frames: dict[str, tuple[tuple, QFrame]] = {}
         self._thumbnails: dict[str, QPixmap] = {}
         self._empty_hint: QLabel | None = None
+        self._no_match_hint: QLabel | None = None
+        self._search_query = ""
+        self._search_focus_active = False
         self._special_card_keys: set[TargetKey] = set()
         self._next_target: TargetKey | None = None
         self._active_entry_id: str | None = self._history.entries[0].entry_id if self._history.entries else None
@@ -246,6 +561,13 @@ class SplitPasteWindow(QWidget):
 
         self._edge = EdgeDock(self)
         self._edge.handle.detach.connect(lambda: self._leave_edge(reveal=True))
+        self._card_preview = CardPreviewPopup()
+        self.destroyed.connect(self._card_preview.deleteLater)
+        self._preview_card: ItemCardButton | None = None
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(260)
+        self._preview_timer.timeout.connect(self._show_card_preview)
         self._setup_window_flags()
         self._build_ui()
         self._apply_config_to_ui()
@@ -534,6 +856,7 @@ class SplitPasteWindow(QWidget):
         self.items_layout.addStretch()
 
         self.scroll_area.setWidget(self.items_container)
+        self.scroll_area.verticalScrollBar().valueChanged.connect(lambda _v: self._hide_card_preview())
         body.addWidget(self.scroll_area, stretch=1)
 
         # --- Footer status + resize grip ---
@@ -547,12 +870,11 @@ class SplitPasteWindow(QWidget):
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status_label.setToolTip(self.status_label.text())
         footer_row.addWidget(self.status_label, stretch=1)
-        search_btn = QPushButton("查找", self.root_container)
-        search_btn.setObjectName("SecondaryActionBtn")
-        search_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        search_btn.setToolTip("搜索历史，只定位不切换粘贴批次")
-        search_btn.clicked.connect(self._search_history)
-        footer_row.addWidget(search_btn)
+        self.search_widget = InlineSearchWidget(self.root_container)
+        self.search_widget.query_changed.connect(self._on_search_query_changed)
+        self.search_widget.focus_changed.connect(self._on_search_focus_changed)
+        self.search_widget.focus_requested.connect(self._focus_search_input)
+        footer_row.addWidget(self.search_widget)
 
         grip = QSizeGrip(self.root_container)
         grip.setFixedSize(14, 14)
@@ -594,6 +916,7 @@ class SplitPasteWindow(QWidget):
                 "next": glyph("paste", colors["active"]),
                 "pending": glyph("pending", colors["queued"]),
             }
+            self._edit_card_icon = glyph("edit", colors["muted"])
             self.next_btn.setIcon(glyph("paste", colors["on"]))
             self.read_btn.setIcon(glyph("read", colors["muted"]))
             self._edge.set_opacity(self._config.opacity)
@@ -634,6 +957,10 @@ class SplitPasteWindow(QWidget):
                 self.status_label.setText(tr("status_ready", lang))
             if self._empty_hint is not None:
                 self._empty_hint.setText(tr("empty_hint", lang))
+            if self._no_match_hint is not None:
+                self._no_match_hint.setText(tr("search_no_match", lang))
+            self.search_widget.apply_language(lang)
+            self._sync_search_width()
 
             self.read_btn.setToolTip(
                 f"读取当前剪贴板并加入历史 ({self._config.hotkey_split_clip})"
@@ -776,6 +1103,7 @@ class SplitPasteWindow(QWidget):
             self._settings_dialog.activateWindow()
             return
 
+        self._hide_card_preview()
         self._cancel_excel()
         self._queue.cancel()
         if self._queue.attention is not None:
@@ -855,9 +1183,36 @@ class SplitPasteWindow(QWidget):
 
     # --- Win32 non-activating window & global hotkey hooks ---
 
+    def _set_search_focus_mode(self, active: bool) -> None:
+        if self._search_focus_active == active:
+            return
+        self._search_focus_active = active
+        self._apply_window_style()
+        if self._settings_dialog is None:
+            self._edge.pause(active)
+
+    def _focus_search_input(self) -> None:
+        self._set_search_focus_mode(True)
+        win_input.activate_window(int(self.winId()))
+        self.activateWindow()
+        self.search_widget.line_edit.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def _on_search_focus_changed(self, focused: bool) -> None:
+        self._set_search_focus_mode(focused)
+
+    def _on_search_query_changed(self, query: str) -> None:
+        if query == self._search_query:
+            return
+        self._search_query = query
+        self._rebuild_history_view()
+
+    def _sync_search_width(self) -> None:
+        if hasattr(self, "search_widget"):
+            self.search_widget.set_expanded_width(min(220, max(144, self.width() - 120)))
+
     def _apply_window_style(self, *, force=False) -> None:
         pinned = self._config.always_on_top
-        no_activate = pinned or self._edge.active or self._tray_revealing
+        no_activate = (pinned or self._edge.active or self._tray_revealing) and not self._search_focus_active
         topmost = (pinned or self._tray_revealing) and self._settings_dialog is None
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, no_activate)
         if force or self.isVisible():
@@ -867,6 +1222,14 @@ class SplitPasteWindow(QWidget):
         super().showEvent(event)
         self._apply_window_style()
         self._apply_hotkeys()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._hide_card_preview()
+        super().hideEvent(event)
+
+    def moveEvent(self, event) -> None:  # type: ignore[override]
+        self._hide_card_preview()
+        super().moveEvent(event)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         if self._is_exiting:
@@ -921,6 +1284,13 @@ class SplitPasteWindow(QWidget):
         if IS_WINDOWS and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
             msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
             if msg.message == WM_MOUSEACTIVATE:
+                if hasattr(self, "search_widget") and self.search_widget.input_contains_global(QCursor.pos()):
+                    self._set_search_focus_mode(True)
+                    win_input.activate_window(int(self.winId()))
+                    return True, MA_ACTIVATE
+                if self._search_focus_active:
+                    self.search_widget.clear_focus()
+                    self._set_search_focus_mode(False)
                 return True, MA_NOACTIVATE
             if msg.message == WM_HOTKEY:
                 hotkey_id = int(msg.wParam)
@@ -1293,6 +1663,7 @@ class SplitPasteWindow(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._sync_search_width()
         if hasattr(self, "custom_buttons") and self.custom_buttons:
             cols = self._delimiter_cols()
             if cols != getattr(self, "_last_delim_cols", 4):
@@ -1349,7 +1720,43 @@ class SplitPasteWindow(QWidget):
         self._rebuild_history_view()
         self._set_status("已更新拆分规则，超限文本保留原文")
 
+    def _on_card_hover_entered(self, card: ItemCardButton) -> None:
+        if self._is_exiting or self._settings_dialog is not None or not self.isVisible():
+            self._hide_card_preview()
+            return
+        if card.is_truncated and card.preview_text:
+            self._preview_card = card
+            self._preview_timer.start()
+        else:
+            self._hide_card_preview()
+
+    def _on_card_hover_left(self, card: ItemCardButton) -> None:
+        if self._preview_card is card:
+            self._hide_card_preview()
+
+    def _show_card_preview(self) -> None:
+        card = self._preview_card
+        if (
+            card is None
+            or self._is_exiting
+            or self._settings_dialog is not None
+            or not self.isVisible()
+            or not card.isVisible()
+            or not card.is_truncated
+            or not card.preview_text
+        ):
+            self._hide_card_preview()
+            return
+        self._card_preview.show_for_card(card.preview_text, card, self, self.styleSheet())
+
+    def _hide_card_preview(self) -> None:
+        self._preview_timer.stop()
+        self._preview_card = None
+        if hasattr(self, "_card_preview") and self._card_preview.isVisible():
+            self._card_preview.hide()
+
     def _rebuild_history_view(self) -> None:
+        self._hide_card_preview()
         colors = palette(self._config.theme, self._config.appearance_for('main'))
         self._prune_ocr_jobs()
         self._raw_ids = set()
@@ -1367,6 +1774,11 @@ class SplitPasteWindow(QWidget):
             self._thumbnails.pop(entry_id, None)
 
         if not live:
+            if self._no_match_hint is not None:
+                self.items_layout.removeWidget(self._no_match_hint)
+                self._no_match_hint.hide()
+                self._no_match_hint.deleteLater()
+                self._no_match_hint = None
             if self._empty_hint is None:
                 empty = QLabel(
                     tr("empty_hint", self._config.language),
@@ -1417,13 +1829,50 @@ class SplitPasteWindow(QWidget):
 
         self._next_target = self._find_first_unpasted()
 
+        query = self._search_query.casefold().strip()
+        visible_entries: list[tuple[HistoryEntry, list[str], list[int], bool]] = []
+        for entry, items in entry_items_list:
+            if not query:
+                visible_entries.append((entry, items, list(range(len(items))), entry.collapsed))
+                continue
+            matched_indices = [idx for idx, text in enumerate(items) if query in text.casefold()]
+            media_paths = entry.media.paths if entry.media else ()
+            group_match = any(
+                query in s[:32768].casefold()
+                for s in (entry.raw_text, entry.ocr_text, *media_paths)
+            )
+            if not matched_indices and not group_match:
+                if cached := self._group_frames.pop(entry.entry_id, None):
+                    self.items_layout.removeWidget(cached[1])
+                    cached[1].hide()
+                    cached[1].deleteLater()
+                continue
+            visible_indices = matched_indices if matched_indices else list(range(len(items)))
+            visible_entries.append((entry, items, visible_indices, False))
+
+        if query and not visible_entries:
+            if self._no_match_hint is None:
+                hint = QLabel(tr("search_no_match", self._config.language), self.items_container)
+                hint.setObjectName("EmptyHint")
+                hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                hint.setWordWrap(True)
+                hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+                self.items_layout.insertWidget(0, hint)
+                self._no_match_hint = hint
+        elif self._no_match_hint is not None:
+            self.items_layout.removeWidget(self._no_match_hint)
+            self._no_match_hint.hide()
+            self._no_match_hint.deleteLater()
+            self._no_match_hint = None
+
         pending = self._pending_keys()
-        for index, (entry, items) in enumerate(entry_items_list):
+        for index, (entry, items, visible_indices, effective_collapsed) in enumerate(visible_entries):
             entry_id = entry.entry_id
             signature = (id(entry), opts, self._config.theme, self._config.excel_preview,
-                         entry_id == self._active_entry_id, entry.created_at, entry.collapsed,
+                         entry_id == self._active_entry_id, entry.created_at, effective_collapsed,
                          entry.ocr_status, entry.ocr_text, entry.ocr_error,
-                         tuple(self._card_edits.get(entry_id, {}).items()))
+                         tuple(self._card_edits.get(entry_id, {}).items()),
+                         query, tuple(visible_indices))
             cached = self._group_frames.get(entry_id)
             if cached is not None:
                 previous, frame = cached
@@ -1431,8 +1880,8 @@ class SplitPasteWindow(QWidget):
                     if self.items_layout.indexOf(frame) != index:
                         self.items_layout.removeWidget(frame)
                         self.items_layout.insertWidget(index, frame)
-                    if not entry.collapsed:
-                        for idx in range(len(items)):
+                    if not effective_collapsed:
+                        for idx in visible_indices:
                             key = (entry_id, idx)
                             card = old_cards[key]
                             card.set_state(self._state_for_target(key, pending))
@@ -1483,11 +1932,11 @@ class SplitPasteWindow(QWidget):
             header_text = time_part + summary
             if entry.entry_id == self._active_entry_id:
                 header_text = "当前 · " + header_text
-            if entry.collapsed:
+            if effective_collapsed:
                 header_text += f" · {preview_raw}"
 
             toggle_btn = QPushButton(header_text.replace("&", "&&"), group_frame)
-            toggle_btn.setIcon(glyph("right" if entry.collapsed else "down", colors["muted"]))
+            toggle_btn.setIcon(glyph("right" if effective_collapsed else "down", colors["muted"]))
             toggle_btn.setIconSize(QSize(14, 14))
             toggle_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             toggle_btn.setObjectName("GroupToggleBtn")
@@ -1540,7 +1989,7 @@ class SplitPasteWindow(QWidget):
 
             group_layout.addLayout(hdr_row)
 
-            if not entry.collapsed:
+            if not effective_collapsed:
                 if rows:
                     hint = QLabel("Excel · 松开先预览" if self._config.excel_preview else "Excel · 松开即覆盖，空格会清空目标",
                                   group_frame)
@@ -1552,7 +2001,8 @@ class SplitPasteWindow(QWidget):
                     grid.selection_hint.connect(self._set_status)
                     grid.selected_cells.connect(self._paste_excel)
                     group_layout.addWidget(grid)
-                for idx, item_text in enumerate(items):
+                for idx in visible_indices:
+                    item_text = items[idx]
                     key = (entry.entry_id, idx)
                     state = self._state_for_target(key, pending)
                     card_media = entry.media if (entry.media and idx == 0) else None
@@ -1562,15 +2012,38 @@ class SplitPasteWindow(QWidget):
                             self._thumbnails[entry_id] = QPixmap.fromImage(
                                 card_media.image.scaled(96, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                         thumbnail = self._thumbnails[entry_id]
+                    editable = not entry.media and not entry.excel and entry_id not in self._raw_ids
                     card = ItemCardButton(entry_id, idx, item_text, state, self._card_icons,
                                           group_frame, card_media, thumbnail,
-                                          editable=not entry.media and not entry.excel and entry_id not in self._raw_ids)
+                                          editable=editable)
                     card.edit_requested.connect(self._edit_card)
                     card.clicked.connect(
                         lambda _c, eid=entry.entry_id, i=idx: self.paste_target(eid, i)
                     )
                     card.right_clicked.connect(self._toggle_item_pasted)
-                    group_layout.addWidget(card)
+                    card.hover_entered.connect(self._on_card_hover_entered)
+                    card.hover_left.connect(self._on_card_hover_left)
+                    if editable:
+                        card_row = QHBoxLayout()
+                        card_row.setContentsMargins(0, 0, 0, 0)
+                        card_row.setSpacing(4)
+                        card_row.addWidget(card, stretch=1)
+                        edit_btn = QPushButton(group_frame)
+                        edit_btn.setObjectName("CardEditBtn")
+                        edit_btn.setIcon(self._edit_card_icon)
+                        edit_btn.setIconSize(QSize(14, 14))
+                        edit_btn.setFixedSize(26, 26)
+                        edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                        edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                        edit_btn.setToolTip("编辑此条内容（不会粘贴，也可 Alt+单击）")
+                        edit_btn.clicked.connect(
+                            lambda _c, eid=entry.entry_id, i=idx: self._edit_card(eid, i)
+                        )
+                        card.edit_btn = edit_btn
+                        card_row.addWidget(edit_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+                        group_layout.addLayout(card_row)
+                    else:
+                        group_layout.addWidget(card)
                     self._card_buttons[key] = card
 
             self.items_layout.insertWidget(index, group_frame)
@@ -1580,6 +2053,7 @@ class SplitPasteWindow(QWidget):
 
     @contextmanager
     def _panel_modal(self, dialog: QDialog):
+        self._hide_card_preview()
         self._settings_dialog = dialog
         self._finish_tray_reveal()
         self._edge.pause(True)
@@ -1605,6 +2079,56 @@ class SplitPasteWindow(QWidget):
         dialog.resize(width, height)
         return dialog
 
+    @staticmethod
+    def _style_dialog_buttons(
+        buttons: QDialogButtonBox,
+        ok_text: str = "确定",
+        cancel_text: str = "取消",
+    ) -> tuple[QPushButton | None, QPushButton | None]:
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText(ok_text)
+            ok_btn.setObjectName("PrimaryActionBtn")
+            ok_btn.setMinimumWidth(84)
+            ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText(cancel_text)
+            cancel_btn.setObjectName("SecondaryActionBtn")
+            cancel_btn.setMinimumWidth(76)
+            cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        return ok_btn, cancel_btn
+
+    def _confirm_dialog(
+        self,
+        title: str,
+        text: str,
+        *,
+        yes_text: str = "确定",
+        no_text: str = "取消",
+    ) -> bool:
+        box = QMessageBox()
+        box.setObjectName("SettingsDialog")
+        box.setStyleSheet(get_stylesheet(self._config.theme, self._config.appearance_for("settings")))
+        box.setWindowIcon(self.windowIcon())
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(text)
+        yes_btn = box.addButton(yes_text, QMessageBox.ButtonRole.YesRole)
+        no_btn = box.addButton(no_text, QMessageBox.ButtonRole.NoRole)
+        yes_btn.setObjectName("PrimaryActionBtn")
+        no_btn.setObjectName("SecondaryActionBtn")
+        yes_btn.setMinimumWidth(84)
+        no_btn.setMinimumWidth(80)
+        yes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        no_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        box.setDefaultButton(no_btn)
+        box.setEscapeButton(no_btn)
+        with self._panel_modal(box):
+            box.exec()
+            return box.clickedButton() == yes_btn
+
     def _edit_card(self, entry_id: str, index: int) -> None:
         entry = self._history.get(entry_id)
         key = entry_id, index
@@ -1617,14 +2141,18 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先核对已发送的条目，再编辑")
             return
         before = self._target_texts[key]
-        dialog = self._make_panel_modal("编辑卡片（不会粘贴）", 420, 250)
+        dialog = self._make_panel_modal("编辑卡片（不会粘贴）", 440, 270)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         hint = QLabel("仅修改这次会话的卡片，原文不变，不写入历史文件。")
+        hint.setObjectName("HintText")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         viewer = QPlainTextEdit(before, dialog)
-        layout.addWidget(viewer)
+        layout.addWidget(viewer, stretch=1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self._style_dialog_buttons(buttons, "保存", "取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
@@ -1651,22 +2179,24 @@ class SplitPasteWindow(QWidget):
         if self._queue.jobs or self._queue.attention is not None:
             self._set_status("请先处理粘贴队列，再查找历史")
             return
-        dialog = self._make_panel_modal("查找历史", 450, 340)
+        dialog = self._make_panel_modal("查找历史", 450, 350)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         field = QLineEdit(dialog)
         field.setMaxLength(128)
         field.setClearButtonEnabled(True)
         field.setPlaceholderText("输入文字搜索历史组")
         layout.addWidget(field)
         results = QListWidget(dialog)
-        layout.addWidget(results)
+        layout.addWidget(results, stretch=1)
         default_hint = "搜索每组文字前 32768 字符。只定位，不切换粘贴批次。"
         hint = QLabel(default_hint)
+        hint.setObjectName("HintText")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        go = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        go.setText("定位")
+        go, _ = self._style_dialog_buttons(buttons, "定位", "取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         results.itemActivated.connect(lambda _: dialog.accept())
@@ -1724,14 +2254,15 @@ class SplitPasteWindow(QWidget):
         if self._queue.attention is not None:
             self._set_status("请先核对已发送的条目，再校改识别文字")
             return
-        dialog = self._make_panel_modal("校改识别文字", 540, 340)
+        dialog = self._make_panel_modal("校改识别文字", 540, 350)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         viewer = QPlainTextEdit(entry.ocr_text, dialog)
         viewer.setPlaceholderText("可校对错字、分隔符和换行")
-        layout.addWidget(viewer)
+        layout.addWidget(viewer, stretch=1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用并拆分")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        self._style_dialog_buttons(buttons, "应用并拆分", "取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
@@ -1754,13 +2285,20 @@ class SplitPasteWindow(QWidget):
         self._queue.cancel()
         dialog = self._make_panel_modal(f"原文 · {len(raw):,} 字符", 600, 440)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         viewer = QPlainTextEdit(dialog)
         viewer.setReadOnly(True)
-        layout.addWidget(viewer)
+        layout.addWidget(viewer, stretch=1)
         nav = QHBoxLayout()
         previous = QPushButton("上一页", dialog)
+        previous.setObjectName("SecondaryActionBtn")
+        previous.setCursor(Qt.CursorShape.PointingHandCursor)
         following = QPushButton("下一页", dialog)
+        following.setObjectName("SecondaryActionBtn")
+        following.setCursor(Qt.CursorShape.PointingHandCursor)
         position = QLabel(dialog)
+        position.setObjectName("HintText")
         position.setAlignment(Qt.AlignCenter)
         nav.addWidget(previous)
         nav.addWidget(position, 1)
@@ -1908,7 +2446,7 @@ class SplitPasteWindow(QWidget):
         key = (entry_id, item_index)
         text = self._target_texts.get(key)
         entry = self._history.get(entry_id)
-        if text is None or entry is None or entry.collapsed:
+        if text is None or entry is None or (entry.collapsed and key not in self._card_buttons):
             return
         if any(job.key[0] != entry_id or job.key == key for job in self._queue.jobs):
             self._set_status("请先等待本批次发送完成")
@@ -2068,19 +2606,19 @@ class SplitPasteWindow(QWidget):
         if disk or self._queue.jobs or self._queue.attention is not None:
             scope = ("清除本工具的当前列表和磁盘历史，并关闭启动时导入 Win+V。"
                      if disk else "仅清空本工具的当前列表，保留已有磁盘历史。")
-            choice = QMessageBox.question(
-                self, "清理 SplitPaste 历史",
+            if not self._confirm_dialog(
+                "清理 SplitPaste 历史",
                 scope + "\n不会清除 Windows 剪贴板或旧版原文件，也不会撤销已发送的按键。",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if choice != QMessageBox.StandardButton.Yes:
+                yes_text="确认清理",
+                no_text="取消",
+            ):
                 return
         self._clear_history(disk=disk)
 
     def _clear_history(self, *, disk: bool = False) -> None:
         self._clipboard_retry_timer.stop()
         self._clipboard_retry = None
+        self._hide_card_preview()
         self._cancel_excel()
         self._queue.cancel()
         self._queue.dismiss_attention()
@@ -2089,6 +2627,7 @@ class SplitPasteWindow(QWidget):
         self._active_entry_id = None
         self._batch_start = 0
         self._next_target = None
+        self.search_widget.clear_search(collapse=True)
         self._rebuild_history_view()
         message = "已清空本次列表；磁盘历史和 Windows 历史未清除"
         if disk and self._persist_config:
@@ -2123,11 +2662,12 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先处理完粘贴，再迁移旧版历史")
             return
         filename, _ = QFileDialog.getOpenFileName(self, "选择你确认的旧版历史", "", "JSON (*.json)")
-        if not filename or QMessageBox.question(
-            self, "导入旧版历史",
+        if not filename or not self._confirm_dialog(
+            "导入旧版历史",
             "将读取你选择的文件，已有历史优先，导入的文本会明文保存在本工具用户目录。\n不修改旧版文件。继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
+            yes_text="继续导入",
+            no_text="取消",
+        ):
             return
         previous = self._history.entries[:]
         marked = False
@@ -2324,6 +2864,9 @@ class SplitPasteWindow(QWidget):
         group.start()
 
     def changeEvent(self, event) -> None:  # type: ignore[override]
+        if event.type() == QEvent.Type.WindowDeactivate and self._search_focus_active:
+            self.search_widget.clear_focus()
+            self._set_search_focus_mode(False)
         if event.type() == QEvent.Type.WindowStateChange:
             was_minimized = bool(event.oldState() & Qt.WindowState.WindowMinimized)
             now_minimized = self.isMinimized()

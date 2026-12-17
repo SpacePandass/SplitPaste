@@ -31,6 +31,7 @@ MONITOR_DEFAULTTONULL = 0
 
 # Window messages
 WM_MOUSEACTIVATE = 0x0021
+MA_ACTIVATE = 1
 MA_NOACTIVATE = 3
 WM_HOTKEY = 0x0312
 
@@ -107,6 +108,12 @@ def clipboard_capture_allowed() -> bool:
         user32.CloseClipboard()
 
 
+# Process/token privilege constants for Windows UIPI checks
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION = 20
+ERROR_ACCESS_DENIED = 5
+
 # SendInput structures
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
@@ -155,6 +162,7 @@ if IS_WINDOWS:
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     for name, args, result in (
         ("RegisterClipboardFormatW", [wintypes.LPCWSTR], wintypes.UINT),
         ("IsClipboardFormatAvailable", [wintypes.UINT], wintypes.BOOL),
@@ -170,6 +178,22 @@ if IS_WINDOWS:
         func = getattr(kernel32, name)
         func.argtypes = [wintypes.HANDLE]
         func.restype = result
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
 
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         _GetWindowLongPtr = user32.GetWindowLongPtrW
@@ -222,6 +246,8 @@ if IS_WINDOWS:
     user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
     user32.GetGUIThreadInfo.restype = wintypes.BOOL
     user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
@@ -328,6 +354,13 @@ def apply_no_activate_style(
     )
 
 
+def activate_window(hwnd: int) -> bool:
+    """Explicitly bring *hwnd* to the foreground when user clicks an interactive input."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    return bool(user32.SetForegroundWindow(hwnd))
+
+
 def parse_hotkey(hotkey_str: str) -> tuple[int, int] | None:
     """Parse a human-readable hotkey like 'Ctrl+Alt+V' into (modifiers, vk).
 
@@ -402,6 +435,54 @@ def external_window(hwnd: int) -> bool:
     pid = wintypes.DWORD()
     return bool(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value
                 and pid.value != os.getpid())
+
+
+def _process_elevation_state(handle: int) -> tuple[bool | None, int]:
+    """Return ``(is_elevated_or_none, win32_error)`` for a process handle."""
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(handle, TOKEN_QUERY, ctypes.byref(token)):
+        return None, ctypes.get_last_error()
+    try:
+        elevation = wintypes.DWORD()
+        returned = wintypes.DWORD()
+        if not advapi32.GetTokenInformation(
+            token,
+            TOKEN_ELEVATION,
+            ctypes.byref(elevation),
+            ctypes.sizeof(elevation),
+            ctypes.byref(returned),
+        ):
+            return None, ctypes.get_last_error()
+        return bool(elevation.value), 0
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def is_current_process_elevated() -> bool:
+    """Return True when SplitPaste itself is running with an elevated token."""
+    if not IS_WINDOWS:
+        return False
+    elevated, _ = _process_elevation_state(kernel32.GetCurrentProcess())
+    return bool(elevated)
+
+
+def window_requires_elevation(hwnd: int) -> bool:
+    """Return True when *hwnd* belongs to an elevated/protected process blocked by UIPI."""
+    if not IS_WINDOWS or not hwnd or is_current_process_elevated():
+        return False
+    pid = wintypes.DWORD()
+    if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value or pid.value == os.getpid():
+        return False
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        elevated, err = _process_elevation_state(handle)
+        if elevated is not None:
+            return elevated
+        return err == ERROR_ACCESS_DENIED
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def window_focus(hwnd: int) -> int:

@@ -84,6 +84,28 @@ QPushButton#PillBtn:checked, QPushButton#PostKeyBtn:checked {
     background: $tint; border: 1.5px solid $outline; color: $active; font-weight: 600;
 }
 QPushButton#SecondaryActionBtn { color: $ink; padding: 6px 9px; }
+QFrame#InlineSearchBox {
+    background: $panel; border: 1px solid $edge; border-radius: 7px;
+}
+QFrame#InlineSearchBox:hover, QFrame#InlineSearchBox[focused="true"] {
+    border-color: $outline;
+}
+QLineEdit#InlineSearchInput {
+    background: transparent; color: $ink; border: none; border-radius: 0px;
+    padding: 0px 2px 0px 7px; min-height: 0px; font-size: 12px;
+}
+QPushButton#InlineSearchClearBtn {
+    background: transparent; color: $muted; border: none; border-radius: 5px;
+    padding: 0px; font-size: 14px; font-weight: 600;
+}
+QPushButton#InlineSearchClearBtn:hover { background: $hover; color: $ink; }
+QFrame#CardPreviewPopup {
+    background: $panel; border: 1px solid $outline; border-radius: 9px;
+}
+QPlainTextEdit#CardPreviewText {
+    background: transparent; color: $ink; border: none;
+    padding: 0px; margin: 0px; font-size: 12px;
+}
 QPushButton#PrimaryActionBtn {
     background: $accent; color: $on; padding: 7px 12px; font-weight: 600; border-radius: 8px;
 }
@@ -122,6 +144,12 @@ QPushButton#ItemCard[state="pasted"] { background: $mint; color: $done; }
 QPushButton#ItemCard[state="pending"] { background: $waiting; color: $queued; }
 QPushButton#ItemCard:hover { border-color: $outline; }
 QPushButton#ItemCard:pressed { background: $hover; }
+QPushButton#CardEditBtn {
+    background: transparent; color: $muted; border: 1px solid transparent;
+    border-radius: 6px; padding: 0px;
+}
+QPushButton#CardEditBtn:hover { background: $hover; border-color: $outline; color: $ink; }
+QPushButton#CardEditBtn:pressed { background: $tint; border-color: $outline; }
 QTabWidget::pane { background: $panel; border: 1px solid $edge; border-radius: 8px; padding: 8px; }
 QTabBar::tab { color: $muted; padding: 8px 12px; margin-right: 4px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $active; border-color: $accent; font-weight: 600; }
@@ -150,6 +178,31 @@ QComboBox::drop-down:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hov
 QMenu::item { padding: 6px 12px; border-radius: 4px; }
 QMenu::item:selected { background: $tint; color: $active; }
 QMenu::separator { height: 1px; background: $edge; margin: 4px; }
+QMessageBox, QInputDialog { background: $canvas; color: $ink; }
+QDialogButtonBox QPushButton, QMessageBox QPushButton, QInputDialog QPushButton {
+    background: $panel; color: $ink; border: 1px solid $edge;
+    border-radius: 7px; padding: 6px 14px; min-width: 72px;
+}
+QDialogButtonBox QPushButton:hover, QMessageBox QPushButton:hover, QInputDialog QPushButton:hover {
+    border-color: $outline; background: $hover;
+}
+QDialogButtonBox QPushButton#PrimaryActionBtn, QMessageBox QPushButton#PrimaryActionBtn {
+    background: $accent; color: $on; border: none; padding: 7px 16px;
+    font-weight: 600; border-radius: 8px;
+}
+QDialogButtonBox QPushButton#PrimaryActionBtn:hover, QMessageBox QPushButton#PrimaryActionBtn:hover {
+    background: $strong;
+}
+QDialogButtonBox QPushButton#PrimaryActionBtn:pressed, QMessageBox QPushButton#PrimaryActionBtn:pressed {
+    background: $pressed;
+}
+QDialogButtonBox QPushButton#SecondaryActionBtn, QMessageBox QPushButton#SecondaryActionBtn {
+    background: $panel; color: $ink; border: 1px solid $edge;
+    border-radius: 7px; padding: 6px 14px;
+}
+QDialogButtonBox QPushButton#SecondaryActionBtn:hover, QMessageBox QPushButton#SecondaryActionBtn:hover {
+    border-color: $outline; background: $hover;
+}
 QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: $edge; }
 QSlider::sub-page:horizontal { background: $accent; border-radius: 2px; }
 QSlider::handle:horizontal { background: $accent; width: 14px; margin: -5px 0; border-radius: 7px; }
@@ -215,9 +268,14 @@ QPushButton#ItemCard:pressed,
 QPushButton#ItemCard[state="pasted"]:pressed,
 QPushButton#ItemCard[state="pending"]:pressed,
 QPushButton#ItemCard[state="next"]:pressed { background: $hover_a; }
+QPushButton#CardEditBtn:hover { background: $hover_a; }
+QPushButton#CardEditBtn:pressed { background: $tint_a; }
 QPushButton#SecondaryActionBtn:disabled { background: $canvas_a; }
 QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox { background: $panel_a; }
-QComboBox QAbstractItemView, QMenu { background: $panel; }
+QFrame#InlineSearchBox { background: $panel_a; }
+QLineEdit#InlineSearchInput { background: transparent; }
+QComboBox QAbstractItemView, QMenu, QFrame#CardPreviewPopup { background: $panel; }
+QPlainTextEdit#CardPreviewText { background: transparent; }
 """)
 
 
