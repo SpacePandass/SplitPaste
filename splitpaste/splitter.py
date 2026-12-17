@@ -63,6 +63,9 @@ def split_text(text: str, options: SplitOptions | None = None) -> list[str]:
     return [text] if items is None else items
 
 
+_PRESERVED_COLON_PREFIX_RE = re.compile(r"^\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*://|[a-zA-Z]:[\\/])")
+
+
 def try_split_text(text: str, opts: SplitOptions) -> list[str] | None:
     """Return None when the UI should keep one unmodified, unsplit entry."""
     if not text:
@@ -77,7 +80,7 @@ def try_split_text(text: str, opts: SplitOptions) -> list[str] | None:
 
     result: list[str] = []
     for item in raw_items:
-        if opts.key_value:
+        if opts.key_value and not _PRESERVED_COLON_PREFIX_RE.match(item):
             delimiter = re.search(r"[:：]", item)
             if delimiter and item[:delimiter.start()].strip():
                 item = item[delimiter.end():]

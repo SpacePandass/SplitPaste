@@ -48,3 +48,21 @@ def test_key_value_mode_respects_colon_preserves_unlabelled_values_and_uses_limi
     opt = SplitOptions(comma=False, semicolon=False, key_value=True)
     assert split_text(text, opt) == ["张三", "10:30", "plain, preserved", ":literal"]
     assert split_text(text, SplitOptions(comma=False, semicolon=False, key_value=True, text_limit=2)) == [text]
+
+
+def test_key_value_mode_preserves_standalone_urls_and_windows_paths():
+    text = (
+        "https://github.com/SpacePandass/SplitPaste\n"
+        "链接：https://example.com/docs\n"
+        "URL:http://localhost:8080/api\n"
+        "C:\\Users\\panda\\report.xlsx\n"
+        "路径: D:/Projects/SplitPaste"
+    )
+    opt = SplitOptions(comma=False, semicolon=False, key_value=True)
+    assert split_text(text, opt) == [
+        "https://github.com/SpacePandass/SplitPaste",
+        "https://example.com/docs",
+        "http://localhost:8080/api",
+        "C:\\Users\\panda\\report.xlsx",
+        "D:/Projects/SplitPaste",
+    ]
