@@ -1332,6 +1332,7 @@ class SplitPasteWindow(QWidget):
             self._apply_config_to_ui()
             self._set_status("请先核对待确认项，再更改拆分规则")
             return
+        previous = self.current_split_options()
         self._config.custom_delimiters = {k: b.isChecked() for k, b in self.custom_buttons.items()}
         self._config.split_comma = self.btn_comma.isChecked()
         self._config.split_semicolon = self.btn_semicolon.isChecked()
@@ -1339,6 +1340,8 @@ class SplitPasteWindow(QWidget):
         self._config.split_space = self.btn_space.isChecked()
         self._config.split_newline = self.btn_newline.isChecked()
         self._save_current_config()
+        if previous != self.current_split_options():
+            self._card_edits.clear()
         # Reset markers since item indices change when split rules change.
         self._history.reset_pasted()
         self._batch_start = 0
@@ -1366,7 +1369,7 @@ class SplitPasteWindow(QWidget):
         if not live:
             if self._empty_hint is None:
                 empty = QLabel(
-                    "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
+                    tr("empty_hint", self._config.language),
                     self.items_container,
                 )
                 empty.setObjectName("EmptyHint")
@@ -1652,11 +1655,13 @@ class SplitPasteWindow(QWidget):
         layout = QVBoxLayout(dialog)
         field = QLineEdit(dialog)
         field.setMaxLength(128)
+        field.setClearButtonEnabled(True)
         field.setPlaceholderText("输入文字搜索历史组")
         layout.addWidget(field)
         results = QListWidget(dialog)
         layout.addWidget(results)
-        hint = QLabel("搜索每组文字前 32768 字符。只定位，不切换粘贴批次。")
+        default_hint = "搜索每组文字前 32768 字符。只定位，不切换粘贴批次。"
+        hint = QLabel(default_hint)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -1671,7 +1676,13 @@ class SplitPasteWindow(QWidget):
             query = query.casefold().strip()
             results.clear()
             for entry in self._history.entries:
-                sources = (entry.raw_text, entry.ocr_text, *self._card_edits.get(entry.entry_id, {}).values())
+                media_paths = entry.media.paths if entry.media else ()
+                sources = (
+                    entry.raw_text,
+                    entry.ocr_text,
+                    *media_paths,
+                    *self._card_edits.get(entry.entry_id, {}).values(),
+                )
                 match = next((s[:32768] for s in sources if query in s[:32768].casefold()), None)
                 if match is None:
                     continue
@@ -1682,6 +1693,9 @@ class SplitPasteWindow(QWidget):
                 results.addItem(item)
             if results.count():
                 results.setCurrentRow(0)
+                hint.setText(default_hint)
+            else:
+                hint.setText("未找到匹配的历史记录" if query else default_hint)
             go.setEnabled(results.count() > 0)
 
         field.textChanged.connect(refresh)
@@ -1698,6 +1712,9 @@ class SplitPasteWindow(QWidget):
                     self._rebuild_history_view()
                 if cached := self._group_frames.get(entry_id):
                     self.scroll_area.ensureWidgetVisible(cached[1])
+                    self._set_status("已定位到匹配的历史组")
+                else:
+                    self._set_status("该条记录在当前拆分规则下无可显示条目")
 
     def _edit_ocr_text(self, entry_id: str) -> None:
         entry = self._history.get(entry_id)
@@ -1732,19 +1749,18 @@ class SplitPasteWindow(QWidget):
                 self._set_status("已按校改后的文字重新拆分" if text else "已清除识别文字，图片仍保留")
 
     def _view_raw(self, raw: str) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            return
         self._queue.cancel()
-        dialog = QDialog(self)
-        dialog.setObjectName("SettingsDialog")
-        dialog.setWindowTitle(f"原文 · {len(raw):,} 字符")
-        dialog.resize(600, 440)
+        dialog = self._make_panel_modal(f"原文 · {len(raw):,} 字符", 600, 440)
         layout = QVBoxLayout(dialog)
-        viewer = QPlainTextEdit()
+        viewer = QPlainTextEdit(dialog)
         viewer.setReadOnly(True)
         layout.addWidget(viewer)
         nav = QHBoxLayout()
-        previous = QPushButton("上一页")
-        following = QPushButton("下一页")
-        position = QLabel()
+        previous = QPushButton("上一页", dialog)
+        following = QPushButton("下一页", dialog)
+        position = QLabel(dialog)
         position.setAlignment(Qt.AlignCenter)
         nav.addWidget(previous)
         nav.addWidget(position, 1)
@@ -1752,6 +1768,7 @@ class SplitPasteWindow(QWidget):
         layout.addLayout(nav)
         page = 0
         size = 4096
+        total_pages = max(1, (len(raw) + size - 1) // size)
 
         def move(delta):
             nonlocal page
@@ -1760,13 +1777,13 @@ class SplitPasteWindow(QWidget):
             viewer.setPlainText(raw[offset:offset + size])
             previous.setEnabled(page > 0)
             following.setEnabled(offset + size < len(raw))
-            position.setText(f"{page + 1} / {(len(raw) + size - 1) // size}")
+            position.setText(f"{page + 1} / {total_pages}")
 
         previous.clicked.connect(lambda: move(-1))
         following.clicked.connect(lambda: move(1))
         move(0)
-        dialog.exec()
-        dialog.deleteLater()
+        with self._panel_modal(dialog):
+            dialog.exec()
 
     def _is_pasted(self, target: TargetKey | None) -> bool:
         if target is None:

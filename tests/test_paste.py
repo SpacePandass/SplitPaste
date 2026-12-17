@@ -1433,3 +1433,88 @@ def test_recording_resumes_hotkeys_if_settings_closes_abnormally(window, monkeyp
     window.open_settings()
     assert not window._shortcut_recording
     resume.assert_called_once()
+
+
+def test_toggling_delimiter_pill_clears_stale_card_edits(window):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+
+    entry = window.add_clipboard_text("alpha,beta")
+    key = (entry.entry_id, 0)
+
+    def edit():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        dialog.findChild(app.QPlainTextEdit).setPlainText("edited-alpha")
+        dialog.accept()
+
+    QTimer.singleShot(0, edit)
+    QTest.mouseClick(window._card_buttons[key], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier)
+    assert window._target_texts[key] == "edited-alpha"
+
+    window.btn_comma.setChecked(False)
+    assert entry.entry_id not in window._card_edits
+    assert window._target_texts[key] == "alpha,beta"
+
+
+def test_empty_hint_preserves_selected_language_after_clear(window):
+    from splitpaste.i18n import tr
+
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+    window.add_clipboard_text("one,two")
+    assert window._empty_hint is None
+
+    window._clear_history()
+    assert window._empty_hint is not None
+    assert window._empty_hint.text() == tr("empty_hint", "en_US")
+
+
+def test_history_search_matches_file_paths_and_reports_empty_query_results(window):
+    from PySide6.QtCore import Qt, QTimer
+    from splitpaste.media import Media
+
+    files = Media(paths=(r"C:\Work\Quarterly\report.pdf",))
+    file_entry = window.add_clipboard_text(files.label, media=files)
+    window.add_clipboard_text("plain,entry")
+    seen = {}
+
+    def lookup():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        field = dialog.findChild(app.QLineEdit)
+        results = dialog.findChild(app.QListWidget)
+        field.setText("quarterly")
+        seen["matched"] = [results.item(i).data(Qt.ItemDataRole.UserRole) for i in range(results.count())]
+        field.setText("definitely-not-present")
+        seen["empty_count"] = results.count()
+        seen["empty_hint"] = [lbl.text() for lbl in dialog.findChildren(app.QLabel)]
+        dialog.reject()
+
+    QTimer.singleShot(0, lookup)
+    window._search_history()
+    assert seen["matched"] == [file_entry.entry_id]
+    assert seen["empty_count"] == 0
+    assert any("未找到匹配的历史记录" in text for text in seen["empty_hint"])
+
+
+def test_view_raw_uses_panel_modal_and_pauses_edge_dock(window, monkeypatch):
+    from PySide6.QtCore import QTimer
+
+    pause_calls = []
+    monkeypatch.setattr(window._edge, "pause", lambda paused: pause_calls.append(paused))
+    observed = {}
+
+    def inspect():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        observed["parent"] = dialog.parent()
+        observed["labels"] = [lbl.text() for lbl in dialog.findChildren(app.QLabel)]
+        dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    window._view_raw("")
+    assert observed["parent"] is None
+    assert "1 / 1" in observed["labels"]
+    assert pause_calls == [True, False]
+    assert window._settings_dialog is None
