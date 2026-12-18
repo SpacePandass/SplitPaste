@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     QLockFile,
     QEasingCurve,
     QEvent,
+    QMimeData,
     QParallelAnimationGroup,
     QPoint,
     QSize,
@@ -31,7 +32,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon, QPixmap, QTextDocument, QTextOption
+from PySide6.QtGui import QAction, QCursor, QDrag, QGuiApplication, QIcon, QPixmap, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -68,6 +69,7 @@ from splitpaste import __version__, excel, ocr, win_input
 from splitpaste.logging_setup import get_logger, install_exception_hooks, setup_error_logging
 from splitpaste.media import Media
 from splitpaste.history import ClipboardHistory, HistoryEntry
+from splitpaste.pinned import PinnedStore
 from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
@@ -102,6 +104,8 @@ OCR_MAX_PENDING = 4
 QUIT_OCR_WAIT_SECONDS = 2.5
 
 TargetKey = tuple[str, int]  # (entry_id, item_index)
+PINNED_ENTRY_ID = "__pinned__"
+PINNED_DRAG_MIME = "application/x-splitpaste-pinned-index"
 MAX_CARD_PREVIEW_CHARS = 4000
 
 
@@ -218,6 +222,8 @@ class ItemCardButton(QPushButton):
         self._editable = editable
         self._icons = icons
         self.edit_btn: QPushButton | None = None
+        self.pin_btn: QPushButton | None = None
+        self.remove_btn: QPushButton | None = None
         self._is_truncated = False
         self._preview_text = "" if thumbnail is not None else ("\n".join(media.paths) if media else text)
         self._has_multi_media = bool(media and thumbnail is None and len(media.paths) > 1)
@@ -299,6 +305,130 @@ class ItemCardButton(QPushButton):
             event.accept()
             return
         super().mousePressEvent(event)
+
+
+class _PinnedDragHandle(QLabel):
+    """Drag handle for reordering pinned cards without triggering click-to-paste."""
+
+    def __init__(self, index: int, icon: QIcon, parent: QWidget | None = None, *, enabled: bool = True) -> None:
+        super().__init__(parent)
+        self.pinned_index = index
+        self._drag_enabled = enabled
+        self._drag_start: QPoint | None = None
+        self.setObjectName("DragHandle")
+        self.setFixedSize(18, 26)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setPixmap(icon.pixmap(QSize(14, 14)))
+        if enabled:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_enabled and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_start = event.position().toPoint()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if (
+            self._drag_enabled
+            and self._drag_start is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+            and (event.position().toPoint() - self._drag_start).manhattanLength() >= QApplication.startDragDistance()
+        ):
+            self._drag_start = None
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setData(PINNED_DRAG_MIME, str(self.pinned_index).encode("ascii"))
+            drag.setMimeData(mime)
+            drag.exec(Qt.DropAction.MoveAction)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        self._drag_start = None
+        super().mouseReleaseEvent(event)
+
+
+class _PinnedListContainer(QWidget):
+    """Drop target container for drag-reordering pinned cards."""
+
+    reordered = Signal(int, int)
+
+    def __init__(self, parent: QWidget | None = None, *, accept_drops: bool = True) -> None:
+        super().__init__(parent)
+        self._rows: list[QWidget] = []
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(4)
+        self._indicator = QFrame(self)
+        self._indicator.setObjectName("PinnedDropIndicator")
+        self._indicator.setFixedHeight(2)
+        self._indicator.hide()
+        self.setAcceptDrops(accept_drops)
+
+    def add_row(self, row_widget: QWidget) -> None:
+        self._rows.append(row_widget)
+        self._layout.addWidget(row_widget)
+
+    def _drop_slot(self, y: float) -> int:
+        for idx, row in enumerate(self._rows):
+            if y < row.geometry().center().y():
+                return idx
+        return len(self._rows)
+
+    def _show_indicator(self, slot: int) -> None:
+        if not self._rows:
+            self._indicator.hide()
+            return
+        if slot <= 0:
+            y = 0
+        elif slot >= len(self._rows):
+            y = self._rows[-1].geometry().bottom()
+        else:
+            y = (self._rows[slot - 1].geometry().bottom() + self._rows[slot].geometry().top()) // 2
+        self._indicator.setGeometry(0, max(0, y - 1), self.width(), 2)
+        self._indicator.raise_()
+        self._indicator.show()
+
+    def dragEnterEvent(self, event) -> None:  # type: ignore[override]
+        if event.mimeData().hasFormat(PINNED_DRAG_MIME):
+            event.acceptProposedAction()
+            self._show_indicator(self._drop_slot(event.position().y()))
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # type: ignore[override]
+        if event.mimeData().hasFormat(PINNED_DRAG_MIME):
+            event.acceptProposedAction()
+            self._show_indicator(self._drop_slot(event.position().y()))
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:  # type: ignore[override]
+        self._indicator.hide()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # type: ignore[override]
+        self._indicator.hide()
+        if not event.mimeData().hasFormat(PINNED_DRAG_MIME):
+            event.ignore()
+            return
+        try:
+            from_index = int(bytes(event.mimeData().data(PINNED_DRAG_MIME)).decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            event.ignore()
+            return
+        slot = self._drop_slot(event.position().y())
+        target_index = slot - 1 if slot > from_index else slot
+        target_index = max(0, min(len(self._rows) - 1, target_index))
+        event.acceptProposedAction()
+        if target_index != from_index:
+            self.reordered.emit(from_index, target_index)
 
 
 class _SearchLineEdit(QLineEdit):
@@ -501,6 +631,9 @@ class SplitPasteWindow(QWidget):
         self._history = ClipboardHistory(max_entries=self._config.max_history)
         if self._persist_config and self._config.persist_history:
             self._history.load()
+        self._pinned = PinnedStore()
+        if self._persist_config:
+            self._pinned.load()
 
         # Ordered flat index of all currently split items across history: (entry_id, item_index) -> text
         self._flat_targets: list[TargetKey] = []
@@ -509,6 +642,7 @@ class SplitPasteWindow(QWidget):
         self._card_buttons: dict[TargetKey, ItemCardButton] = {}
         self._entry_counts: dict[str, int] = {}
         self._group_frames: dict[str, tuple[tuple, QFrame]] = {}
+        self._pinned_frame: tuple[tuple, QFrame] | None = None
         self._thumbnails: dict[str, QPixmap] = {}
         self._empty_hint: QLabel | None = None
         self._no_match_hint: QLabel | None = None
@@ -918,6 +1052,9 @@ class SplitPasteWindow(QWidget):
                 "pending": glyph("pending", colors["queued"]),
             }
             self._edit_card_icon = glyph("edit", colors["muted"])
+            self._pin_card_icon = glyph("pin", colors["muted"])
+            self._pin_card_active_icon = glyph("pin", colors["active"])
+            self._grip_icon = glyph("grip", colors["muted"])
             self.next_btn.setIcon(glyph("paste", colors["on"]))
             self.read_btn.setIcon(glyph("read", colors["muted"]))
             self._edge.set_opacity(self._config.opacity)
@@ -1059,6 +1196,81 @@ class SplitPasteWindow(QWidget):
                 self._storage_errors.add("历史")
             self._refresh_warnings()
 
+    def _save_pinned(self) -> None:
+        if self._persist_config:
+            try:
+                self._pinned.save()
+                self._storage_errors.discard("置顶")
+            except OSError as exc:
+                get_logger(__name__).error("Failed to save pinned items: %s", exc)
+                self._storage_errors.add("置顶")
+            self._refresh_warnings()
+
+    def _pin_card(self, entry_id: str, index: int) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            return
+        text = self._target_texts.get((entry_id, index))
+        if text is None:
+            return
+        item, reason = self._pinned.add(text)
+        if item is None:
+            if reason == "duplicate":
+                self._set_status("该条目已在置顶中")
+            elif reason == "limit":
+                self._set_status(f"置顶数量已达上限（最多 {self._pinned.max_items} 条）")
+            else:
+                self._set_status("空条目无法置顶")
+            return
+        self._pinned.collapsed = False
+        self._save_pinned()
+        self._rebuild_history_view()
+        self._set_status(f"已置顶 1 条记录（共 {len(self._pinned.items)} 条）")
+
+    def _remove_pinned_item(self, item_id: str) -> None:
+        self._queue.cancel()
+        if self._queue.attention is not None and self._queue.attention.key[0] == PINNED_ENTRY_ID:
+            self._set_status("请先核对置顶区的待确认项，再删除")
+            return
+        if self._pinned.remove(item_id):
+            if not self._pinned.items and self._active_entry_id == PINNED_ENTRY_ID:
+                self._active_entry_id = None
+                self._batch_start = 0
+            self._save_pinned()
+            self._rebuild_history_view()
+            self._set_status(f"已删除 1 条置顶，剩余 {len(self._pinned.items)} 条")
+
+    def _reorder_pinned(self, from_index: int, to_index: int) -> None:
+        if self._queue.jobs or self._queue.attention is not None:
+            self._set_status("请先处理完当前粘贴队列，再调整置顶顺序")
+            return
+        if self._pinned.move(from_index, to_index):
+            if self._active_entry_id == PINNED_ENTRY_ID:
+                self._batch_start = 0
+            self._save_pinned()
+            self._rebuild_history_view()
+            self._set_status("已调整置顶顺序")
+
+    def _toggle_pinned_collapsed(self) -> None:
+        if self._queue.jobs and self._queue.jobs[0].key[0] == PINNED_ENTRY_ID:
+            self._queue.cancel("当前列表的显示状态已改变")
+        self._pinned.collapsed = not self._pinned.collapsed
+        self._save_pinned()
+        self._rebuild_history_view()
+
+    def _clear_all_pinned(self) -> bool:
+        self._queue.cancel()
+        if self._queue.attention is not None and self._queue.attention.key[0] == PINNED_ENTRY_ID:
+            self._set_status("请先核对置顶区的待确认项，再删除")
+            return False
+        removed = self._pinned.clear()
+        if self._active_entry_id == PINNED_ENTRY_ID:
+            self._active_entry_id = None
+            self._batch_start = 0
+        self._save_pinned()
+        self._rebuild_history_view()
+        self._set_status(f"已删除全部 {removed} 条置顶记录" if removed else "当前没有置顶记录")
+        return True
+
     def _setup_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self.windowIcon(), self)
         self.tray_icon.setToolTip("SplitPaste - 置顶拆分剪贴板")
@@ -1114,7 +1326,12 @@ class SplitPasteWindow(QWidget):
         if self._queue.attention is not None:
             self._set_status("请先核对待确认项，再更改设置")
             return
-        dialog = SettingsDialog(self._config, parent=None)
+        dialog = SettingsDialog(
+            self._config,
+            parent=None,
+            pinned_count=len(self._pinned.items),
+            on_clear_pinned=self._clear_all_pinned,
+        )
         for name in ("hotkey_next_edit", "hotkey_split_edit"):
             editor = getattr(dialog, name, None)
             if editor is not None:
@@ -1803,7 +2020,14 @@ class SplitPasteWindow(QWidget):
             if entry_id not in live:
                 self._thumbnails.pop(entry_id, None)
 
-        if not live:
+        has_pinned = bool(self._pinned.items)
+        if not live and not has_pinned:
+            if self._pinned_frame is not None:
+                _, pframe = self._pinned_frame
+                self._pinned_frame = None
+                self.items_layout.removeWidget(pframe)
+                pframe.hide()
+                pframe.deleteLater()
             self._set_hint_label("_no_match_hint", None)
             self._set_hint_label("_no_items_hint", None)
             self._set_hint_label("_empty_hint", tr("empty_hint", self._config.language), insert_index=1)
@@ -1814,6 +2038,13 @@ class SplitPasteWindow(QWidget):
         self._set_hint_label("_empty_hint", None)
         scroll = self.scroll_area.verticalScrollBar()
         scroll_value = scroll.value()
+
+        if has_pinned:
+            self._entry_counts[PINNED_ENTRY_ID] = len(self._pinned.items)
+            for idx, pitem in enumerate(self._pinned.items):
+                key = (PINNED_ENTRY_ID, idx)
+                self._flat_targets.append(key)
+                self._target_texts[key] = pitem.text
 
         self._card_edits = {eid: edits for eid, edits in self._card_edits.items()
                             if self._history.get(eid) is not None}
@@ -1843,6 +2074,17 @@ class SplitPasteWindow(QWidget):
         self._next_target = self._find_first_unpasted()
 
         query = self._search_query.casefold().strip()
+        if has_pinned:
+            visible_pinned_indices = (
+                [idx for idx, pitem in enumerate(self._pinned.items) if query in pitem.text.casefold()]
+                if query
+                else list(range(len(self._pinned.items)))
+            )
+            pinned_collapsed = False if query else self._pinned.collapsed
+        else:
+            visible_pinned_indices = []
+            pinned_collapsed = False
+
         visible_entries: list[tuple[HistoryEntry, list[str], list[int], bool]] = []
         for entry, items in entry_items_list:
             if not query:
@@ -1863,25 +2105,161 @@ class SplitPasteWindow(QWidget):
             visible_indices = matched_indices if matched_indices else list(range(len(items)))
             visible_entries.append((entry, items, visible_indices, False))
 
-        self._set_hint_label("_no_match_hint", tr("search_no_match", self._config.language) if (query and not visible_entries) else None)
-        self._set_hint_label("_no_items_hint", tr("split_no_items", self._config.language) if (not query and not visible_entries) else None)
+        has_any_visible = bool(visible_pinned_indices) or bool(visible_entries)
+        self._set_hint_label("_no_match_hint", tr("search_no_match", self._config.language) if (query and not has_any_visible) else None)
+        self._set_hint_label("_no_items_hint", tr("split_no_items", self._config.language) if (not query and not has_any_visible) else None)
 
         pending = self._pending_keys()
+        pinned_texts = {pitem.text for pitem in self._pinned.items}
+        group_offset = 0
+
+        if visible_pinned_indices:
+            group_offset = 1
+            lang = self._config.language
+            pinned_sig = (
+                self._config.theme,
+                appearance_key,
+                lang,
+                PINNED_ENTRY_ID == self._active_entry_id,
+                pinned_collapsed,
+                tuple((pitem.item_id, pitem.text) for pitem in self._pinned.items),
+                query,
+                tuple(visible_pinned_indices),
+            )
+            reused_pinned = False
+            if self._pinned_frame is not None:
+                prev_sig, pframe = self._pinned_frame
+                if prev_sig == pinned_sig:
+                    if self.items_layout.indexOf(pframe) != 0:
+                        self.items_layout.removeWidget(pframe)
+                        self.items_layout.insertWidget(0, pframe)
+                    if not pinned_collapsed:
+                        for idx in visible_pinned_indices:
+                            key = (PINNED_ENTRY_ID, idx)
+                            card = old_cards[key]
+                            card.set_state(self._state_for_target(key, pending))
+                            self._card_buttons[key] = card
+                    reused_pinned = True
+                else:
+                    self.items_layout.removeWidget(pframe)
+                    pframe.hide()
+                    pframe.deleteLater()
+                    self._pinned_frame = None
+            if not reused_pinned:
+                pframe = QFrame(self.items_container)
+                self._pinned_frame = (pinned_sig, pframe)
+                pframe.setObjectName("PinnedGroup")
+                playout = QVBoxLayout(pframe)
+                playout.setContentsMargins(6, 5, 6, 6)
+                playout.setSpacing(4)
+
+                phdr = QHBoxLayout()
+                phdr.setContentsMargins(2, 0, 0, 0)
+                phdr.setSpacing(4)
+                pheader = f"{tr('pinned_header', lang)} · {len(self._pinned.items)} 项"
+                if self._active_entry_id == PINNED_ENTRY_ID:
+                    pheader = "当前 · " + pheader
+                ptoggle = QPushButton(pheader.replace("&", "&&"), pframe)
+                ptoggle.setIcon(glyph("right" if pinned_collapsed else "down", colors["active"]))
+                ptoggle.setIconSize(QSize(14, 14))
+                ptoggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                ptoggle.setObjectName("GroupToggleBtn")
+                ptoggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                ptoggle.setCursor(Qt.CursorShape.PointingHandCursor)
+                ptoggle.setToolTip("点击折叠 / 展开置顶区（置顶项独立保存，清空历史不删除）")
+                ptoggle.clicked.connect(self._toggle_pinned_collapsed)
+                phdr.addWidget(ptoggle, stretch=1)
+
+                if self._active_entry_id != PINNED_ENTRY_ID:
+                    puse = QPushButton("设为当前", pframe)
+                    puse.setObjectName("GroupToggleBtn")
+                    puse.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    puse.clicked.connect(lambda _c: self._select_batch(PINNED_ENTRY_ID))
+                    phdr.addWidget(puse)
+                playout.addLayout(phdr)
+
+                if not pinned_collapsed:
+                    drag_enabled = not query and len(self._pinned.items) > 1
+                    plist = _PinnedListContainer(pframe, accept_drops=drag_enabled)
+                    plist.reordered.connect(self._reorder_pinned)
+                    for idx in visible_pinned_indices:
+                        pitem = self._pinned.items[idx]
+                        key = (PINNED_ENTRY_ID, idx)
+                        state = self._state_for_target(key, pending)
+                        row_widget = QWidget(plist)
+                        row_layout = QHBoxLayout(row_widget)
+                        row_layout.setContentsMargins(0, 0, 0, 0)
+                        row_layout.setSpacing(4)
+
+                        handle = _PinnedDragHandle(idx, self._grip_icon, row_widget, enabled=drag_enabled)
+                        handle.setToolTip(
+                            tr("drag_reorder_tip", lang)
+                            if drag_enabled
+                            else "搜索筛选中暂不支持拖动排序" if query else "置顶条目"
+                        )
+                        row_layout.addWidget(handle, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+                        card = ItemCardButton(
+                            PINNED_ENTRY_ID, idx, pitem.text, state, self._card_icons,
+                            row_widget, editable=True,
+                        )
+                        card.edit_requested.connect(self._edit_card)
+                        card.clicked.connect(lambda _c, i=idx: self.paste_target(PINNED_ENTRY_ID, i))
+                        card.right_clicked.connect(self._toggle_item_pasted)
+                        card.hover_entered.connect(self._on_card_hover_entered)
+                        card.hover_left.connect(self._on_card_hover_left)
+                        row_layout.addWidget(card, stretch=1)
+
+                        edit_btn = QPushButton(row_widget)
+                        edit_btn.setObjectName("CardEditBtn")
+                        edit_btn.setIcon(self._edit_card_icon)
+                        edit_btn.setIconSize(QSize(14, 14))
+                        edit_btn.setFixedSize(26, 26)
+                        edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                        edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                        edit_btn.setToolTip("编辑此条置顶内容（不会粘贴，也可 Alt+单击）")
+                        edit_btn.clicked.connect(lambda _c, i=idx: self._edit_card(PINNED_ENTRY_ID, i))
+                        card.edit_btn = edit_btn
+                        row_layout.addWidget(edit_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+                        rm_btn = QPushButton("×", row_widget)
+                        rm_btn.setObjectName("CardRemoveBtn")
+                        rm_btn.setFixedSize(24, 26)
+                        rm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                        rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                        rm_btn.setToolTip(tr("unpin_card_tip", lang))
+                        rm_btn.clicked.connect(lambda _c, iid=pitem.item_id: self._remove_pinned_item(iid))
+                        card.remove_btn = rm_btn
+                        row_layout.addWidget(rm_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+                        plist.add_row(row_widget)
+                        self._card_buttons[key] = card
+                    playout.addWidget(plist)
+                self.items_layout.insertWidget(0, pframe)
+        elif self._pinned_frame is not None:
+            _, pframe = self._pinned_frame
+            self._pinned_frame = None
+            self.items_layout.removeWidget(pframe)
+            pframe.hide()
+            pframe.deleteLater()
+
         for index, (entry, items, visible_indices, effective_collapsed) in enumerate(visible_entries):
             entry_id = entry.entry_id
+            layout_index = index + group_offset
             signature = (id(entry), opts, self._config.theme, appearance_key, self._config.language,
                          self._config.excel_preview, entry_id == self._active_entry_id,
                          entry.created_at, effective_collapsed, entry.ocr_status,
                          entry.ocr_text, entry.ocr_error,
                          tuple(self._card_edits.get(entry_id, {}).items()),
+                         tuple(text in pinned_texts for text in items),
                          query, tuple(visible_indices))
             cached = self._group_frames.get(entry_id)
             if cached is not None:
                 previous, frame = cached
                 if previous == signature:
-                    if self.items_layout.indexOf(frame) != index:
+                    if self.items_layout.indexOf(frame) != layout_index:
                         self.items_layout.removeWidget(frame)
-                        self.items_layout.insertWidget(index, frame)
+                        self.items_layout.insertWidget(layout_index, frame)
                     if not effective_collapsed:
                         for idx in visible_indices:
                             key = (entry_id, idx)
@@ -2015,6 +2393,7 @@ class SplitPasteWindow(QWidget):
                                 card_media.image.scaled(96, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                         thumbnail = self._thumbnails[entry_id]
                     editable = not entry.media and not entry.excel and entry_id not in self._raw_ids
+                    pinnable = (not entry.media or idx > 0) and not entry.excel and entry_id not in self._raw_ids and bool(item_text and not item_text.isspace())
                     card = ItemCardButton(entry_id, idx, item_text, state, self._card_icons,
                                           group_frame, card_media, thumbnail,
                                           editable=editable)
@@ -2025,30 +2404,49 @@ class SplitPasteWindow(QWidget):
                     card.right_clicked.connect(self._toggle_item_pasted)
                     card.hover_entered.connect(self._on_card_hover_entered)
                     card.hover_left.connect(self._on_card_hover_left)
-                    if editable:
+                    if editable or pinnable:
                         card_row = QHBoxLayout()
                         card_row.setContentsMargins(0, 0, 0, 0)
                         card_row.setSpacing(4)
                         card_row.addWidget(card, stretch=1)
-                        edit_btn = QPushButton(group_frame)
-                        edit_btn.setObjectName("CardEditBtn")
-                        edit_btn.setIcon(self._edit_card_icon)
-                        edit_btn.setIconSize(QSize(14, 14))
-                        edit_btn.setFixedSize(26, 26)
-                        edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                        edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                        edit_btn.setToolTip("编辑此条内容（不会粘贴，也可 Alt+单击）")
-                        edit_btn.clicked.connect(
-                            lambda _c, eid=entry.entry_id, i=idx: self._edit_card(eid, i)
-                        )
-                        card.edit_btn = edit_btn
-                        card_row.addWidget(edit_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+                        if pinnable:
+                            already_pinned = item_text in pinned_texts
+                            pin_btn = QPushButton(group_frame)
+                            pin_btn.setObjectName("CardPinBtn")
+                            pin_btn.setProperty("pinned", already_pinned)
+                            pin_btn.setIcon(self._pin_card_active_icon if already_pinned else self._pin_card_icon)
+                            pin_btn.setIconSize(QSize(14, 14))
+                            pin_btn.setFixedSize(26, 26)
+                            pin_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                            pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                            pin_btn.setToolTip(
+                                tr("pinned_card_tip" if already_pinned else "pin_card_tip", self._config.language)
+                            )
+                            pin_btn.clicked.connect(
+                                lambda _c, eid=entry.entry_id, i=idx: self._pin_card(eid, i)
+                            )
+                            card.pin_btn = pin_btn
+                            card_row.addWidget(pin_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+                        if editable:
+                            edit_btn = QPushButton(group_frame)
+                            edit_btn.setObjectName("CardEditBtn")
+                            edit_btn.setIcon(self._edit_card_icon)
+                            edit_btn.setIconSize(QSize(14, 14))
+                            edit_btn.setFixedSize(26, 26)
+                            edit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                            edit_btn.setToolTip("编辑此条内容（不会粘贴，也可 Alt+单击）")
+                            edit_btn.clicked.connect(
+                                lambda _c, eid=entry.entry_id, i=idx: self._edit_card(eid, i)
+                            )
+                            card.edit_btn = edit_btn
+                            card_row.addWidget(edit_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
                         group_layout.addLayout(card_row)
                     else:
                         group_layout.addWidget(card)
                     self._card_buttons[key] = card
 
-            self.items_layout.insertWidget(index, group_frame)
+            self.items_layout.insertWidget(layout_index, group_frame)
 
         scroll.setValue(scroll_value)
         self._refresh_card_states()
@@ -2132,22 +2530,36 @@ class SplitPasteWindow(QWidget):
             return box.clickedButton() == yes_btn
 
     def _edit_card(self, entry_id: str, index: int) -> None:
-        entry = self._history.get(entry_id)
+        is_pinned = entry_id == PINNED_ENTRY_ID
         key = entry_id, index
-        if (self._is_exiting or self._settings_dialog is not None or entry is None
-                or entry.excel or entry.media is not None or entry_id in self._raw_ids
-                or key not in self._target_texts):
-            return
+        if is_pinned:
+            if (self._is_exiting or self._settings_dialog is not None
+                    or not (0 <= index < len(self._pinned.items))
+                    or key not in self._target_texts):
+                return
+            pinned_item = self._pinned.items[index]
+            entry = None
+        else:
+            entry = self._history.get(entry_id)
+            pinned_item = None
+            if (self._is_exiting or self._settings_dialog is not None or entry is None
+                    or entry.excel or entry.media is not None or entry_id in self._raw_ids
+                    or key not in self._target_texts):
+                return
         self._queue.cancel()
         if self._queue.attention is not None:
             self._set_status("请先核对已发送的条目，再编辑")
             return
         before = self._target_texts[key]
-        dialog = self._make_panel_modal("编辑卡片（不会粘贴）", 440, 270)
+        dialog = self._make_panel_modal("编辑置顶卡片（不会粘贴）" if is_pinned else "编辑卡片（不会粘贴）", 440, 270)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
-        hint = QLabel("仅修改这次会话的卡片，原文不变，不写入历史文件。")
+        hint = QLabel(
+            "修改将直接更新该条置顶记录并独立保存。"
+            if is_pinned
+            else "仅修改这次会话的卡片，原文不变，不写入历史文件。"
+        )
         hint.setObjectName("HintText")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -2160,13 +2572,30 @@ class SplitPasteWindow(QWidget):
         layout.addWidget(buttons)
         viewer.setFocus()
         with self._panel_modal(dialog):
-            if dialog.exec() != QDialog.DialogCode.Accepted or self._history.get(entry_id) is not entry:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             changed = viewer.toPlainText()
             if changed == before:
                 return
             if len(changed) > max(len(before), self._config.text_limit):
                 self._set_status("编辑超长，未保存")
+                return
+            if is_pinned:
+                assert pinned_item is not None
+                ok, reason = self._pinned.update(pinned_item.item_id, changed)
+                if not ok:
+                    if reason == "empty":
+                        self._set_status("置顶内容不能为空，未保存")
+                    elif reason == "duplicate":
+                        self._set_status("置顶区已存在相同内容，未保存")
+                    return
+                if self._active_entry_id == PINNED_ENTRY_ID:
+                    self._batch_start = min(self._batch_start, index)
+                self._save_pinned()
+                self._rebuild_history_view()
+                self._set_status("置顶卡片已更新，未发送")
+                return
+            if self._history.get(entry_id) is not entry:
                 return
             self._card_edits.setdefault(entry_id, {})[index] = changed
             entry.pasted_indices.discard(index)
@@ -2328,6 +2757,8 @@ class SplitPasteWindow(QWidget):
     def _is_pasted(self, target: TargetKey | None) -> bool:
         if target is None:
             return True
+        if target[0] == PINNED_ENTRY_ID:
+            return target[1] in self._pinned.pasted_indices
         entry = self._history.get(target[0])
         return entry is not None and target[1] in entry.pasted_indices
 
@@ -2347,6 +2778,15 @@ class SplitPasteWindow(QWidget):
         return "normal"
 
     def _find_first_unpasted(self) -> TargetKey | None:
+        if self._active_entry_id == PINNED_ENTRY_ID:
+            if self._pinned.collapsed or not self._pinned.items:
+                return None
+            pending = {job.key for job in self._queue.jobs}
+            for index in range(self._batch_start, len(self._pinned.items)):
+                key = (PINNED_ENTRY_ID, index)
+                if index not in self._pinned.pasted_indices and key not in pending:
+                    return key
+            return None
         entry = self._history.get(self._active_entry_id) if self._active_entry_id else None
         if entry is None or entry.collapsed:
             return None
@@ -2362,6 +2802,16 @@ class SplitPasteWindow(QWidget):
         if self._queue.jobs or self._queue.attention is not None:
             self._set_status("请先处理完正在发送或待核对的条目")
             return
+        if entry_id == PINNED_ENTRY_ID:
+            if not self._pinned.items:
+                return
+            self._pinned.collapsed = False
+            self._active_entry_id = PINNED_ENTRY_ID
+            self._batch_start = 0
+            self._rebuild_history_view()
+            self._save_pinned()
+            self._set_status("已切换当前批次为置顶区")
+            return
         entry = self._history.get(entry_id)
         if entry is None:
             return
@@ -2374,10 +2824,20 @@ class SplitPasteWindow(QWidget):
 
     def _update_next_button(self) -> None:
         key = self._next_target
-        entry = self._history.get(key[0]) if key else None
-        count = self._entry_counts.get(key[0], 0) if key else 0
         base = tr("next_btn", self._config.language)
-        if key is None or entry is None or not 0 <= key[1] < count:
+        if key is None:
+            self.next_btn.setText(base)
+            return
+        if key[0] == PINNED_ENTRY_ID:
+            count = len(self._pinned.items)
+            if not 0 <= key[1] < count:
+                self.next_btn.setText(base)
+                return
+            self.next_btn.setText(f"{base} · {key[1] + 1}/{count}")
+            return
+        entry = self._history.get(key[0])
+        count = self._entry_counts.get(key[0], 0)
+        if entry is None or not 0 <= key[1] < count:
             self.next_btn.setText(base)
             return
         skip = int(entry.media is not None)
@@ -2398,12 +2858,14 @@ class SplitPasteWindow(QWidget):
         total_items = len(self._flat_targets)
         done_items = sum(sum(0 <= i < self._entry_counts.get(entry.entry_id, 0) for i in entry.pasted_indices)
                          for entry in self._history.entries)
+        done_items += sum(0 <= i < len(self._pinned.items) for i in self._pinned.pasted_indices)
         if not total_items:
             self.count_badge.setText(f"{num_entries}条")
         else:
             count = f"{done_items}/{total_items}" if total_items < 1000 else f"{done_items * 100 // total_items}%"
             self.count_badge.setText(count)
-        self.count_badge.setToolTip(f"{num_entries} 条历史，已处理 {done_items} 项，共 {total_items} 项")
+        pinned_part = f"，置顶 {len(self._pinned.items)} 项" if self._pinned.items else ""
+        self.count_badge.setToolTip(f"{num_entries} 条历史{pinned_part}，已处理 {done_items} 项，共 {total_items} 项")
 
     def _paste_excel(self, rows: list[list[str]]) -> None:
         if self._settings_dialog or self._is_exiting:
@@ -2448,9 +2910,15 @@ class SplitPasteWindow(QWidget):
             return
         key = (entry_id, item_index)
         text = self._target_texts.get(key)
-        entry = self._history.get(entry_id)
-        if text is None or entry is None or (entry.collapsed and key not in self._card_buttons):
-            return
+        is_pinned = entry_id == PINNED_ENTRY_ID
+        if is_pinned:
+            if text is None or not (0 <= item_index < len(self._pinned.items)) or (self._pinned.collapsed and key not in self._card_buttons):
+                return
+            entry = None
+        else:
+            entry = self._history.get(entry_id)
+            if text is None or entry is None or (entry.collapsed and key not in self._card_buttons):
+                return
         if any(job.key[0] != entry_id or job.key == key for job in self._queue.jobs):
             self._set_status("请先等待本批次发送完成")
             return
@@ -2463,7 +2931,7 @@ class SplitPasteWindow(QWidget):
             self._set_status("目标窗口已改变，请等待本批次队列停止")
             return
         self._cancel_excel()
-        item_media = entry.media if (entry.media and item_index == 0) else None
+        item_media = entry.media if (entry is not None and entry.media and item_index == 0) else None
         if self._queue.jobs and item_media:
             self._set_status("请先等待文本发送完成，再单独粘贴图片或文件")
             return
@@ -2514,9 +2982,12 @@ class SplitPasteWindow(QWidget):
         self._set_status(reason)
 
     def _paste_completed(self, job: PasteJob) -> None:
-        entry = self._history.get(job.key[0])
-        if entry:
-            entry.pasted_indices.add(job.key[1])
+        if job.key[0] == PINNED_ENTRY_ID:
+            self._pinned.pasted_indices.add(job.key[1])
+        else:
+            entry = self._history.get(job.key[0])
+            if entry:
+                entry.pasted_indices.add(job.key[1])
         if job.key[0] == self._active_entry_id and (not job.media):
             self._batch_start = max(self._batch_start, job.key[1] + 1)
         self._next_target = self._find_first_unpasted()
@@ -2533,6 +3004,16 @@ class SplitPasteWindow(QWidget):
     def paste_next_item(self) -> None:
         if self._queue.attention is not None:
             self._set_status("请先核对上一项，不会自动重发")
+            return
+        if self._active_entry_id == PINNED_ENTRY_ID:
+            if not self._pinned.items:
+                self._set_status("请先复制文本，或选择历史组作为当前批次")
+            elif self._pinned.collapsed:
+                self._set_status("置顶区已折叠，展开后再继续")
+            elif self._next_target is None:
+                self._set_status("正在发送" if self._queue.jobs else "当前批次已无待处理文本，不会跳到其他历史组")
+            else:
+                self.paste_target(*self._next_target)
             return
         entry = self._history.get(self._active_entry_id) if self._active_entry_id else None
         if entry is None:
@@ -2551,16 +3032,22 @@ class SplitPasteWindow(QWidget):
         if self._queue.attention is not None:
             self._set_status("请先用核对按钮处理上一项")
             return
-        entry = self._history.get(entry_id)
-        if entry is None:
-            return
-        if item_index in entry.pasted_indices:
-            entry.pasted_indices.remove(item_index)
+        if entry_id == PINNED_ENTRY_ID:
+            if not (0 <= item_index < len(self._pinned.items)):
+                return
+            pasted_set = self._pinned.pasted_indices
+        else:
+            entry = self._history.get(entry_id)
+            if entry is None:
+                return
+            pasted_set = entry.pasted_indices
+        if item_index in pasted_set:
+            pasted_set.remove(item_index)
             if entry_id == self._active_entry_id:
                 self._batch_start = min(self._batch_start, item_index)
             message = "已取消处理标记，未发送粘贴"
         else:
-            entry.pasted_indices.add(item_index)
+            pasted_set.add(item_index)
             message = "已手动标记为处理完成，未发送粘贴"
         self._next_target = self._find_first_unpasted()
         self._refresh_card_states(((entry_id, item_index),))
@@ -2597,6 +3084,14 @@ class SplitPasteWindow(QWidget):
         if self._queue.attention is not None:
             self._set_status("请先核对上一项，再重置批次")
             return
+        if self._active_entry_id == PINNED_ENTRY_ID:
+            changed = [(PINNED_ENTRY_ID, i) for i in self._pinned.pasted_indices]
+            self._pinned.reset_pasted()
+            self._batch_start = 0
+            self._next_target = self._find_first_unpasted()
+            self._refresh_card_states(changed)
+            self._set_status("已重置置顶区的处理标记")
+            return
         entry = self._history.get(self._active_entry_id) if self._active_entry_id else None
         if entry is not None:
             changed = [(entry.entry_id, i) for i in entry.pasted_indices]
@@ -2628,9 +3123,10 @@ class SplitPasteWindow(QWidget):
         self._queue.dismiss_attention()
         self._history.clear()
         self._card_edits.clear()
-        self._active_entry_id = None
-        self._batch_start = 0
-        self._next_target = None
+        if self._active_entry_id != PINNED_ENTRY_ID:
+            self._active_entry_id = None
+            self._batch_start = 0
+            self._next_target = None
         self.search_widget.clear_search(collapse=True)
         self._rebuild_history_view()
         message = "已清空本次列表；磁盘历史和 Windows 历史未清除"
@@ -2652,6 +3148,8 @@ class SplitPasteWindow(QWidget):
             else:
                 self._storage_errors.discard("历史删除")
             self._refresh_warnings()
+        if self._pinned.items:
+            message += f"（已保留 {len(self._pinned.items)} 条置顶）"
         self._set_status(message)
 
     def _import_legacy_history(self) -> None:

@@ -186,10 +186,19 @@ class ThemeSpinBox(QSpinBox):
 class SettingsDialog(QDialog):
     """Modal settings dialog for configuring SplitPaste."""
 
-    def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        parent: QWidget | None = None,
+        *,
+        pinned_count: int = 0,
+        on_clear_pinned=None,
+    ) -> None:
         super().__init__(parent)
         self._initial_config = replace(config)
         self._result_config = replace(config)
+        self._pinned_count = max(0, int(pinned_count))
+        self._on_clear_pinned = on_clear_pinned
         self._auto_start_initial = config.auto_start
         self._shortcut_buttons: list[QPushButton] = []
         self._main_appearance = Appearance.from_value(config.main_appearance)
@@ -439,6 +448,20 @@ class SettingsDialog(QDialog):
         self.chk_persist_history = ThemeCheckBox("明文保存历史；关闭不删旧文件（托盘可清除）")
         form_split.addRow("", self.chk_persist_history)
 
+        pinned_row = QHBoxLayout()
+        pinned_row.setSpacing(8)
+        self.pinned_status_label = QLabel()
+        self.pinned_status_label.setObjectName("HintText")
+        self.pinned_status_label.setWordWrap(True)
+        pinned_row.addWidget(self.pinned_status_label, 1)
+        self.clear_pinned_btn = QPushButton("全部删除置顶")
+        self.clear_pinned_btn.setObjectName("SecondaryActionBtn")
+        self.clear_pinned_btn.setToolTip("删除所有已置顶的单条记录（清空普通历史不会影响置顶）")
+        self.clear_pinned_btn.clicked.connect(self._on_clear_pinned_clicked)
+        pinned_row.addWidget(self.clear_pinned_btn)
+        form_split.addRow("置顶记录：", pinned_row)
+        self._refresh_pinned_ui()
+
         self.tabs.addTab(self._wrap_tab_scroll(tab_split), "拆分与历史")
 
         # --- Tab 3: Paste & Hotkeys ---
@@ -679,6 +702,36 @@ class SettingsDialog(QDialog):
         self.reset_defaults_btn.setText(tr("btn_reset_defaults", lang))
         self.cancel_btn.setText(tr("btn_cancel", lang))
         self.save_btn.setText(tr("btn_save", lang))
+        if hasattr(self, "clear_pinned_btn"):
+            self.clear_pinned_btn.setText(tr("clear_all_pinned_btn", lang))
+
+    def _refresh_pinned_ui(self) -> None:
+        if not hasattr(self, "pinned_status_label"):
+            return
+        if self._pinned_count > 0:
+            self.pinned_status_label.setText(
+                f"当前已置顶 {self._pinned_count} 条；独立明文保存在本机，主窗口「清空」不会删除。"
+            )
+            self.clear_pinned_btn.setEnabled(True)
+        else:
+            self.pinned_status_label.setText("当前无置顶记录（置顶项独立保存，不受清空普通历史影响）。")
+            self.clear_pinned_btn.setEnabled(False)
+
+    def _on_clear_pinned_clicked(self) -> None:
+        if self._pinned_count <= 0:
+            return
+        if not self._confirm_dialog(
+            "全部删除置顶",
+            f"确定删除全部 {self._pinned_count} 条已置顶记录吗？\n删除后无法撤销，且会同步清除本机置顶文件。",
+            yes_text="确认删除",
+            no_text="取消",
+        ):
+            return
+        if callable(self._on_clear_pinned):
+            if self._on_clear_pinned() is False:
+                return
+        self._pinned_count = 0
+        self._refresh_pinned_ui()
 
     def _open_data_folder(self) -> None:
         folder = get_app_data_dir()

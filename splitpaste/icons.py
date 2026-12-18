@@ -59,6 +59,7 @@ _LINES = {
              [(9, 3), (15, 3), (15, 7), (9, 7), (9, 3)], [(9, 12), (15, 12)], [(9, 16), (13, 16)]],
     "edit": [[(4, 20), (8, 19), (19, 8), (16, 5), (5, 16), (4, 20)],
              [(14, 7), (17, 10)]],
+    "grip": [],
 }
 
 
@@ -84,6 +85,12 @@ def glyph(name: str, color: str, checked: str | None = None) -> QIcon:
             elif name == "listen":
                 p.setBrush(QColor(ink))
                 p.drawEllipse(QPointF(12, 12), 2, 2)
+            elif name == "grip":
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(ink))
+                for x in (9, 15):
+                    for y in (6, 12, 18):
+                        p.drawEllipse(QPointF(x, y), 1.4, 1.4)
         icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
     return icon
 

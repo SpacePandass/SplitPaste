@@ -1831,3 +1831,120 @@ def test_thumbnail_cache_pruned_when_filtered_image_deleted(window):
     window._delete_history_entry(entry.entry_id)
     assert entry.entry_id not in window._thumbnails
 
+
+def test_pin_single_split_cards_survives_clear_and_delimiter_change_and_persists_independently(window, tmp_path):
+    window._persist_config = True
+    window._config.persist_history = False
+    entry = window.add_clipboard_text("alpha,beta,gamma")
+
+    card_alpha = window._card_buttons[(entry.entry_id, 0)]
+    card_gamma = window._card_buttons[(entry.entry_id, 2)]
+    assert card_alpha.pin_btn is not None
+    assert card_gamma.pin_btn is not None
+
+    # Pin only the two selected split cards, not the whole group.
+    card_alpha.pin_btn.click()
+    card_gamma.pin_btn.click()
+    assert [item.text for item in window._pinned.items] == ["alpha", "gamma"]
+    assert (tmp_path / "SplitPaste" / "pinned.json").exists()
+    assert not (tmp_path / "SplitPaste" / "history.json").exists()
+
+    # Duplicate pin is ignored cleanly.
+    window._card_buttons[(entry.entry_id, 0)].pin_btn.click()
+    assert [item.text for item in window._pinned.items] == ["alpha", "gamma"]
+    assert "已在置顶" in window.status_label.text()
+
+    # Changing delimiters does not affect pinned split snapshots.
+    window.btn_comma.setChecked(False)
+    assert [item.text for item in window._pinned.items] == ["alpha", "gamma"]
+
+    # Clearing history (both memory and disk) preserves pinned items.
+    window._clear_history(disk=True)
+    assert not window._history.entries
+    assert [item.text for item in window._pinned.items] == ["alpha", "gamma"]
+    assert window._empty_hint is None
+    assert (app.PINNED_ENTRY_ID, 0) in window._card_buttons
+    assert "保留 2 条置顶" in window.status_label.text()
+
+    # Manual single delete removes only that pinned item.
+    rm_btn = window._card_buttons[(app.PINNED_ENTRY_ID, 0)].remove_btn
+    assert rm_btn is not None
+    rm_btn.click()
+    assert [item.text for item in window._pinned.items] == ["gamma"]
+
+
+def test_pinned_drag_reorder_paste_and_edit(window):
+    from PySide6.QtCore import QTimer
+
+    entry = window.add_clipboard_text("one,two,three")
+    window._pin_card(entry.entry_id, 0)
+    window._pin_card(entry.entry_id, 1)
+    window._pin_card(entry.entry_id, 2)
+    assert [i.text for i in window._pinned.items] == ["one", "two", "three"]
+
+    # Drag-reorder moves "three" (index 2) to top (index 0).
+    window._reorder_pinned(2, 0)
+    assert [i.text for i in window._pinned.items] == ["three", "one", "two"]
+
+    # Set pinned section as active batch and paste sequentially in the reordered sequence.
+    window._select_batch(app.PINNED_ENTRY_ID)
+    window.paste_next_item()
+    assert window._queue.jobs[0].text == "three"
+    window._queue._step()
+    window._queue._step()
+    assert window._pinned.pasted_indices == {0}
+
+    # Edit a pinned card updates its text directly.
+    def edit():
+        dialog = window._settings_dialog
+        assert dialog is not None
+        dialog.findChild(app.QPlainTextEdit).setPlainText("one-updated")
+        dialog.accept()
+
+    QTimer.singleShot(0, edit)
+    window._card_buttons[(app.PINNED_ENTRY_ID, 1)].edit_btn.click()
+    assert [i.text for i in window._pinned.items] == ["three", "one-updated", "two"]
+
+
+def test_settings_clear_all_pinned_button_clears_pinned_after_confirm(window, tmp_path, monkeypatch):
+    window._persist_config = True
+    entry = window.add_clipboard_text("foo,bar")
+    window._pin_card(entry.entry_id, 0)
+    window._pin_card(entry.entry_id, 1)
+    pinned_file = tmp_path / "SplitPaste" / "pinned.json"
+    assert pinned_file.exists()
+
+    dialog = app.SettingsDialog(
+        window._config,
+        pinned_count=len(window._pinned.items),
+        on_clear_pinned=window._clear_all_pinned,
+    )
+    try:
+        assert dialog.clear_pinned_btn.isEnabled()
+        monkeypatch.setattr(dialog, "_confirm_dialog", lambda *a, **kw: True)
+        dialog.clear_pinned_btn.click()
+        assert not dialog.clear_pinned_btn.isEnabled()
+        assert window._pinned.items == []
+        assert not pinned_file.exists()
+    finally:
+        dialog.deleteLater()
+
+
+def test_inline_search_filters_pinned_items(window):
+    entry = window.add_clipboard_text("alpha,beta")
+    window._pin_card(entry.entry_id, 0)
+    window._pin_card(entry.entry_id, 1)
+    window._clear_history()
+
+    window.search_widget.line_edit.setText("beta")
+    assert set(window._card_buttons.keys()) == {(app.PINNED_ENTRY_ID, 1)}
+    assert window._no_match_hint is None
+
+    window.search_widget.line_edit.setText("missing-item")
+    assert not window._card_buttons
+    assert window._no_match_hint is not None
+
+    window.search_widget.clear_btn.click()
+    assert set(window._card_buttons.keys()) == {(app.PINNED_ENTRY_ID, 0), (app.PINNED_ENTRY_ID, 1)}
+
+

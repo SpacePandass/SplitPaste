@@ -144,12 +144,31 @@ QPushButton#ItemCard[state="pasted"] { background: $mint; color: $done; }
 QPushButton#ItemCard[state="pending"] { background: $waiting; color: $queued; }
 QPushButton#ItemCard:hover { border-color: $outline; }
 QPushButton#ItemCard:pressed { background: $hover; }
-QPushButton#CardEditBtn {
+QPushButton#CardEditBtn, QPushButton#CardPinBtn, QPushButton#CardRemoveBtn {
     background: transparent; color: $muted; border: 1px solid transparent;
     border-radius: 6px; padding: 0px;
 }
-QPushButton#CardEditBtn:hover { background: $hover; border-color: $outline; color: $ink; }
-QPushButton#CardEditBtn:pressed { background: $tint; border-color: $outline; }
+QPushButton#CardEditBtn:hover, QPushButton#CardPinBtn:hover {
+    background: $hover; border-color: $outline; color: $ink;
+}
+QPushButton#CardEditBtn:pressed, QPushButton#CardPinBtn:pressed {
+    background: $tint; border-color: $outline;
+}
+QPushButton#CardPinBtn[pinned="true"] {
+    background: $tint; border-color: $outline; color: $active;
+}
+QPushButton#CardRemoveBtn { font-size: 14px; font-weight: 600; }
+QPushButton#CardRemoveBtn:hover { background: $rose; border-color: $danger; color: $danger; }
+QFrame#PinnedGroup {
+    background: $panel; border: 1px solid $outline; border-radius: 10px;
+}
+QLabel#DragHandle {
+    background: transparent; border-radius: 4px;
+}
+QLabel#DragHandle:hover { background: $hover; }
+QFrame#PinnedDropIndicator {
+    background: $accent; border: none; border-radius: 1px;
+}
 QTabWidget::pane { background: $panel; border: 1px solid $edge; border-radius: 8px; padding: 8px; }
 QTabBar::tab { color: $muted; padding: 8px 12px; margin-right: 4px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $active; border-color: $accent; font-weight: 600; }
@@ -232,9 +251,10 @@ QListWidget::item:selected { background: $tint; color: $active; }
 
 _ISLAND_RULES = Template("""
 QFrame#HeaderBar { background: $canvas; border-color: transparent; }
-QFrame#HistoryGroup, QTabWidget::pane {
+QFrame#HistoryGroup, QFrame#PinnedGroup, QTabWidget::pane {
     background: $panel; border: 1px solid transparent; border-radius: 15px;
 }
+QFrame#PinnedGroup { border: 1px solid $outline; }
 QPushButton#ItemCard { border-radius: 10px; }
 """)
 
@@ -247,7 +267,7 @@ def _rgba(hex_color: str, alpha: int) -> str:
 
 
 _TRANSLUCENT_QSS = Template("""
-QFrame#HeaderBar, QFrame#HistoryGroup, QTabWidget::pane { background: $panel_a; }
+QFrame#HeaderBar, QFrame#HistoryGroup, QFrame#PinnedGroup, QTabWidget::pane { background: $panel_a; }
 QLabel#SectionLabel, QLabel#StatusBar, QLabel#HintText, QLabel#EmptyHint, QTabBar::tab { background: $panel_a; }
 QTabBar::tab:hover { background: $hover_a; }
 QTabBar::tab:selected { background: $tint_a; }
@@ -268,8 +288,8 @@ QPushButton#ItemCard:pressed,
 QPushButton#ItemCard[state="pasted"]:pressed,
 QPushButton#ItemCard[state="pending"]:pressed,
 QPushButton#ItemCard[state="next"]:pressed { background: $hover_a; }
-QPushButton#CardEditBtn:hover { background: $hover_a; }
-QPushButton#CardEditBtn:pressed { background: $tint_a; }
+QPushButton#CardEditBtn:hover, QPushButton#CardPinBtn:hover, QLabel#DragHandle:hover { background: $hover_a; }
+QPushButton#CardEditBtn:pressed, QPushButton#CardPinBtn:pressed, QPushButton#CardPinBtn[pinned="true"] { background: $tint_a; }
 QPushButton#SecondaryActionBtn:disabled { background: $canvas_a; }
 QListWidget, QTextBrowser, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox { background: $panel_a; }
 QFrame#InlineSearchBox { background: $panel_a; }
