@@ -1754,3 +1754,80 @@ def test_window_requires_elevation_detection(monkeypatch):
     # Case 5: Current SplitPaste process is already elevated
     monkeypatch.setattr(win_input, "is_current_process_elevated", lambda: True)
     assert win_input.window_requires_elevation(1234) is False
+
+
+def test_custom_appearance_change_refreshes_cached_group_icons(window):
+    from splitpaste.appearance import Appearance
+
+    window._config.theme = "custom"
+    window._config.main_appearance = Appearance(font_color="#20243a")
+    window._apply_config_to_ui()
+    entry = window.add_clipboard_text("alpha,beta")
+
+    old_frame = window._group_frames[entry.entry_id][1]
+    old_edit_img = window._card_buttons[(entry.entry_id, 0)].edit_btn.icon().pixmap(14, 14).toImage()
+
+    window._config.main_appearance = Appearance(font_color="#f2f3fc")
+    window._apply_config_to_ui()
+    window._rebuild_history_view()
+
+    new_frame = window._group_frames[entry.entry_id][1]
+    new_edit_img = window._card_buttons[(entry.entry_id, 0)].edit_btn.icon().pixmap(14, 14).toImage()
+    assert new_frame is not old_frame
+    assert new_edit_img != old_edit_img
+
+
+def test_english_language_persists_on_next_and_reset_buttons_across_paste_cycle(window):
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+    window.add_clipboard_text("one,two")
+
+    assert window.next_btn.text() == "Paste Next · 1/2"
+    assert window.reset_btn.text() == "Reset"
+
+    window.paste_next_item()
+    assert window.reset_btn.text() == "Stop"
+    assert window.next_btn.text() == "Paste Next · 2/2"
+
+    window._queue._step()
+    window._queue._step()
+    assert window.reset_btn.text() == "Reset"
+    assert window.next_btn.text() == "Paste Next · 2/2"
+
+    window.paste_next_item()
+    window._queue._step()
+    window._queue._step()
+    assert window.reset_btn.text() == "Reset"
+    assert window.next_btn.text() == "Paste Next"
+
+
+def test_all_empty_split_shows_no_items_hint_and_clears_when_items_appear(window):
+    from splitpaste.i18n import tr
+
+    window._config.ignore_empty = True
+    entry = window.add_clipboard_text(",,,")
+    assert window._empty_hint is None
+    assert window._no_match_hint is None
+    assert window._no_items_hint is not None
+    assert window._no_items_hint.text() == tr("split_no_items", "zh_CN")
+
+    window.btn_comma.setChecked(False)
+    assert window._no_items_hint is None
+    assert (entry.entry_id, 0) in window._card_buttons
+
+
+def test_thumbnail_cache_pruned_when_filtered_image_deleted(window):
+    from PySide6.QtGui import QImage
+    from splitpaste.media import Media
+
+    img = QImage(16, 16, QImage.Format.Format_ARGB32)
+    img.fill(0xFF336699)
+    entry = window.add_clipboard_text("图片", media=Media(image=img))
+    assert entry.entry_id in window._thumbnails
+
+    window.search_widget.line_edit.setText("no-match-query")
+    assert entry.entry_id not in window._group_frames
+
+    window._delete_history_entry(entry.entry_id)
+    assert entry.entry_id not in window._thumbnails
+

@@ -12,7 +12,7 @@ import zlib
 from datetime import datetime
 from ctypes import wintypes
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import astuple, replace
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -512,6 +512,7 @@ class SplitPasteWindow(QWidget):
         self._thumbnails: dict[str, QPixmap] = {}
         self._empty_hint: QLabel | None = None
         self._no_match_hint: QLabel | None = None
+        self._no_items_hint: QLabel | None = None
         self._search_query = ""
         self._search_focus_active = False
         self._special_card_keys: set[TargetKey] = set()
@@ -950,15 +951,19 @@ class SplitPasteWindow(QWidget):
             self._post_key_buttons["right"].setText(tr("post_right", lang))
             self._post_key_buttons["none"].setText(tr("post_none", lang))
             self.read_btn.setText(tr("read_btn", lang))
-            self.reset_btn.setText(tr("reset_btn", lang))
+            if not self._queue.jobs:
+                self.reset_btn.setText(tr("reset_btn", lang))
+                self.reset_btn.setToolTip(tr("reset_tip", lang))
             self.clear_btn.setText(tr("clear_btn", lang))
             if not (self._queue.jobs or self._queue.timer.isActive() or self._queue.attention is not None):
-                self.next_btn.setText(tr("next_btn", lang))
+                self._update_next_button()
                 self.status_label.setText(tr("status_ready", lang))
             if self._empty_hint is not None:
                 self._empty_hint.setText(tr("empty_hint", lang))
             if self._no_match_hint is not None:
                 self._no_match_hint.setText(tr("search_no_match", lang))
+            if self._no_items_hint is not None:
+                self._no_items_hint.setText(tr("split_no_items", lang))
             self.search_widget.apply_language(lang)
             self._sync_search_width()
 
@@ -1755,9 +1760,32 @@ class SplitPasteWindow(QWidget):
         if hasattr(self, "_card_preview") and self._card_preview.isVisible():
             self._card_preview.hide()
 
+    def _set_hint_label(self, attr: str, text: str | None, *, insert_index: int = 0) -> None:
+        label: QLabel | None = getattr(self, attr)
+        if text is None:
+            if label is not None:
+                self.items_layout.removeWidget(label)
+                label.hide()
+                label.deleteLater()
+                setattr(self, attr, None)
+            return
+        if label is None:
+            label = QLabel(text, self.items_container)
+            label.setObjectName("EmptyHint")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+            self.items_layout.insertWidget(insert_index, label)
+            setattr(self, attr, label)
+        else:
+            label.setText(text)
+
     def _rebuild_history_view(self) -> None:
         self._hide_card_preview()
-        colors = palette(self._config.theme, self._config.appearance_for('main'))
+        is_custom = self._config.is_custom_theme()
+        main_appearance = self._config.appearance_for("main") if is_custom else None
+        colors = palette(self._config.theme, main_appearance)
+        appearance_key = astuple(main_appearance) if main_appearance is not None else None
         self._prune_ocr_jobs()
         self._raw_ids = set()
         self._flat_targets.clear()
@@ -1771,34 +1799,19 @@ class SplitPasteWindow(QWidget):
             self.items_layout.removeWidget(frame)
             frame.hide()
             frame.deleteLater()
-            self._thumbnails.pop(entry_id, None)
+        for entry_id in list(self._thumbnails):
+            if entry_id not in live:
+                self._thumbnails.pop(entry_id, None)
 
         if not live:
-            if self._no_match_hint is not None:
-                self.items_layout.removeWidget(self._no_match_hint)
-                self._no_match_hint.hide()
-                self._no_match_hint.deleteLater()
-                self._no_match_hint = None
-            if self._empty_hint is None:
-                empty = QLabel(
-                    tr("empty_hint", self._config.language),
-                    self.items_container,
-                )
-                empty.setObjectName("EmptyHint")
-                empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                empty.setWordWrap(True)
-                empty.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-                self.items_layout.insertWidget(1, empty)
-                self._empty_hint = empty
+            self._set_hint_label("_no_match_hint", None)
+            self._set_hint_label("_no_items_hint", None)
+            self._set_hint_label("_empty_hint", tr("empty_hint", self._config.language), insert_index=1)
             self._next_target = None
             self._update_count_badge()
             self._update_next_button()
             return
-        if self._empty_hint is not None:
-            self.items_layout.removeWidget(self._empty_hint)
-            self._empty_hint.hide()
-            self._empty_hint.deleteLater()
-            self._empty_hint = None
+        self._set_hint_label("_empty_hint", None)
         scroll = self.scroll_area.verticalScrollBar()
         scroll_value = scroll.value()
 
@@ -1850,27 +1863,16 @@ class SplitPasteWindow(QWidget):
             visible_indices = matched_indices if matched_indices else list(range(len(items)))
             visible_entries.append((entry, items, visible_indices, False))
 
-        if query and not visible_entries:
-            if self._no_match_hint is None:
-                hint = QLabel(tr("search_no_match", self._config.language), self.items_container)
-                hint.setObjectName("EmptyHint")
-                hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                hint.setWordWrap(True)
-                hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-                self.items_layout.insertWidget(0, hint)
-                self._no_match_hint = hint
-        elif self._no_match_hint is not None:
-            self.items_layout.removeWidget(self._no_match_hint)
-            self._no_match_hint.hide()
-            self._no_match_hint.deleteLater()
-            self._no_match_hint = None
+        self._set_hint_label("_no_match_hint", tr("search_no_match", self._config.language) if (query and not visible_entries) else None)
+        self._set_hint_label("_no_items_hint", tr("split_no_items", self._config.language) if (not query and not visible_entries) else None)
 
         pending = self._pending_keys()
         for index, (entry, items, visible_indices, effective_collapsed) in enumerate(visible_entries):
             entry_id = entry.entry_id
-            signature = (id(entry), opts, self._config.theme, self._config.excel_preview,
-                         entry_id == self._active_entry_id, entry.created_at, effective_collapsed,
-                         entry.ocr_status, entry.ocr_text, entry.ocr_error,
+            signature = (id(entry), opts, self._config.theme, appearance_key, self._config.language,
+                         self._config.excel_preview, entry_id == self._active_entry_id,
+                         entry.created_at, effective_collapsed, entry.ocr_status,
+                         entry.ocr_text, entry.ocr_error,
                          tuple(self._card_edits.get(entry_id, {}).items()),
                          query, tuple(visible_indices))
             cached = self._group_frames.get(entry_id)
@@ -2374,11 +2376,12 @@ class SplitPasteWindow(QWidget):
         key = self._next_target
         entry = self._history.get(key[0]) if key else None
         count = self._entry_counts.get(key[0], 0) if key else 0
+        base = tr("next_btn", self._config.language)
         if key is None or entry is None or not 0 <= key[1] < count:
-            self.next_btn.setText("粘贴下一项")
+            self.next_btn.setText(base)
             return
         skip = int(entry.media is not None)
-        self.next_btn.setText(f"粘贴下一项 · {key[1] + 1 - skip}/{count - skip}")
+        self.next_btn.setText(f"{base} · {key[1] + 1 - skip}/{count - skip}")
 
     def _refresh_card_states(self, changed=()) -> None:
         pending = self._pending_keys()
@@ -2484,8 +2487,9 @@ class SplitPasteWindow(QWidget):
         busy = bool(self._queue.jobs)
         attention = self._queue.attention
         self._refresh_card_states()
-        self.reset_btn.setText("停止" if busy else "重置")
-        self.reset_btn.setToolTip("停止队列" if busy else "清除当前批次的处理标记")
+        lang = self._config.language
+        self.reset_btn.setText(tr("stop_btn" if busy else "reset_btn", lang))
+        self.reset_btn.setToolTip(tr("stop_tip" if busy else "reset_tip", lang))
         self._attention_panel.setVisible(attention is not None)
         self.next_btn.setEnabled(attention is None)
         if attention is not None:
