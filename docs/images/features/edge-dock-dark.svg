@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="260" viewBox="0 0 440 260" role="img" aria-label="SplitPaste · 左右贴边隐藏"><title>SplitPaste · 左右贴边隐藏</title><style>text{font-family:'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+    @keyframes drawer_slide{
+      0%,18%{transform:translateX(150px)}
+      30%,64%{transform:translateX(0px)}
+      76%,100%{transform:translateX(150px)}
+    }
+    @keyframes edge_pill{
+      0%,19%{opacity:1}
+      24%,68%{opacity:0}
+      74%,100%{opacity:1}
+    }
+    @keyframes doc_line{
+      0%,46%{opacity:0}
+      50%,90%{opacity:1}
+      95%,100%{opacity:0}
+    }
+    @keyframes rip_ed{
+      0%,44%{opacity:0;transform:scale(0.3)}
+      45%{opacity:0.65;transform:scale(0.3)}
+      52%{opacity:0;transform:scale(1.2)}
+      100%{opacity:0;transform:scale(1.2)}
+    }
+    @keyframes cur_ed{
+      0%{transform:translate(160px,130px);opacity:1}
+      18%,24%{transform:translate(414px,124px);opacity:1}
+      38%,49%{transform:translate(342px,118px);opacity:1}
+      64%,86%{transform:translate(160px,130px);opacity:1}
+      100%{transform:translate(160px,130px);opacity:1}
+    }
+    .drawer{animation:drawer_slide 8s cubic-bezier(0.2,0.85,0.25,1) infinite}
+    .epill{animation:edge_pill 8s ease infinite}
+    .dline{animation:doc_line 8s ease infinite}
+    .red{animation:rip_ed 8s ease-out infinite;transform-box:fill-box;transform-origin:center}
+    .cur{animation:cur_ed 8s cubic-bezier(0.4,0,0.2,1) infinite}
+    </style><rect x="0.5" y="0.5" width="439" height="259" rx="12" fill="#141622" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+    <defs>
+      <clipPath id="desk-clip-dark">
+        <rect x="14" y="14" width="412" height="232" rx="10"/>
+      </clipPath>
+    </defs>
+
+    <!-- Desktop Frame -->
+    <rect x="14" y="14" width="412" height="232" rx="10" fill="#0E1019" stroke="#353A51"/>
+
+    <g clip-path="url(#desk-clip-dark)">
+      <!-- Background Work Window -->
+      <rect x="30" y="28" width="334" height="190" rx="9" fill="#1F2232" stroke="#353A51"/>
+      <rect x="30.5" y="28.5" width="333" height="26" rx="8" fill="#25293C"/>
+      <rect x="30.5" y="44" width="333" height="11" fill="#25293C"/>
+      <circle cx="44" cy="41" r="3.2" fill="#FF6B6B" opacity="0.75"/>
+      <circle cx="55" cy="41" r="3.2" fill="#FFD166" opacity="0.75"/>
+      <circle cx="66" cy="41" r="3.2" fill="#06D6A0" opacity="0.75"/>
+      <text x="80" y="44.5" font-size="10" font-weight="600" fill="#ACB3CA">客户资料录入 · 浏览器</text>
+
+      <!-- Mock fields inside work window -->
+      <rect x="46" y="70" width="110" height="8" rx="4" fill="#353A51"/>
+      <rect x="46" y="86" width="220" height="28" rx="6" fill="#1A1D2B" stroke="#353A51"/>
+      <text x="56" y="104" font-size="10.5" fill="#ACB3CA">深圳市南山区科技园</text>
+
+      <rect x="46" y="128" width="90" height="8" rx="4" fill="#353A51"/>
+      <rect x="46" y="144" width="220" height="28" rx="6" fill="#1A1D2B" stroke="#ABA1FF" stroke-width="1.4"/>
+      <text class="dline" x="56" y="162" font-size="10.5" font-weight="600" fill="#F2F3FC" opacity="0">INV-2026-0891</text>
+
+      <text x="46" y="198" font-size="9.5" fill="#7D85A0">不遮挡主工作区 · 悬停或点击边缘影子即时呼出</text>
+
+      <!-- Slim Taskbar at bottom -->
+      <rect x="14" y="226" width="412" height="20" fill="#25293C" stroke="#353A51"/>
+      <rect x="196" y="232" width="14" height="8" rx="2" fill="#ABA1FF" opacity="0.7"/>
+      <rect x="216" y="232" width="14" height="8" rx="2" fill="#ACB3CA" opacity="0.4"/>
+      <rect x="236" y="232" width="14" height="8" rx="2" fill="#ACB3CA" opacity="0.4"/>
+
+      <!-- Slim Edge Shadow Pill (when docked) -->
+      <g class="epill">
+        <rect x="418" y="64" width="8" height="120" rx="4" fill="#ABA1FF" opacity="0.88"/>
+        <rect x="421" y="108" width="2.5" height="32" rx="1.2" fill="#171432" opacity="0.8"/>
+      </g>
+
+      <!-- Sliding SplitPaste Docked Window -->
+      <g class="drawer">
+        <rect x="274" y="34" width="152" height="184" rx="10" fill="#1F2232" stroke="#8376DE" stroke-width="1.3"/>
+        <defs><linearGradient id="lg-ed-dark" x1="8" y1="0" x2="52" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7466FF"/><stop offset="100%" stop-color="#3530CA"/></linearGradient></defs><g transform="translate(283 42) scale(0.2188)"><rect x="1" y="1" width="62" height="62" rx="15" fill="url(#lg-ed-dark)"/><rect x="13" y="14" width="38" height="15" rx="4" fill="#FFF"/><rect x="13" y="35" width="17" height="15" rx="4" fill="#FFF"/><path d="M37 42.5H51M45 35.5L52 42.5L45 49.5" fill="none" stroke="#80FFDC" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+        <text x="301" y="53" font-size="10.5" font-weight="700" fill="#F2F3FC">SplitPaste</text>
+        <rect x="392" y="42" width="24" height="15" rx="4" fill="#332E59"/>
+        <text x="404" y="53" font-size="9" font-weight="700" fill="#C8C0FF" text-anchor="middle">→|</text>
+        <line x1="274" y1="64" x2="426" y2="64" stroke="#353A51"/>
+
+        <rect x="284" y="74" width="132" height="28" rx="6" fill="#183D39" stroke="#2E7D6B"/>
+        <text x="294" y="92" font-size="10" font-weight="600" fill="#6CE4C1">✓ 深圳南山区…</text>
+
+        <rect x="284" y="108" width="132" height="28" rx="6" fill="#332E59" stroke="#8376DE" stroke-width="1.2"/>
+        <text x="294" y="126" font-size="10" font-weight="600" fill="#C8C0FF">→ INV-2026-0891</text>
+
+        <rect x="284" y="142" width="132" height="28" rx="6" fill="#1A1D2B" stroke="#353A51"/>
+        <text x="294" y="160" font-size="10" fill="#F2F3FC">○ ¥12,800.00</text>
+
+        <text x="350" y="198" font-size="8.8" fill="#7D85A0" text-anchor="middle">移出窗口自动收回</text>
+      </g>
+    </g>
+
+    <g transform="translate(342 120)"><circle class="red" r="10" fill="none" stroke="#ABA1FF" stroke-width="1.6" opacity="0"/></g>
+    <g class="cur"><path d="M0 0v15.5l3.9-3.5 2.4 5.6 2.3-1-2.4-5.5h5.2z" fill="#FFFFFF" stroke="#0D0E14" stroke-width="1.15" stroke-linejoin="round"/></g>
+    </svg>

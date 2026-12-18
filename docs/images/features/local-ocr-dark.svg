@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="260" viewBox="0 0 440 260" role="img" aria-label="SplitPaste · 本地图片截图自动 OCR 识别"><title>SplitPaste · 本地图片截图自动 OCR 识别</title><style>text{font-family:'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+    @keyframes scan_beam{
+      0%,8%{opacity:0;transform:translateY(0px)}
+      11%{opacity:0.95;transform:translateY(0px)}
+      38%{opacity:0.95;transform:translateY(52px)}
+      42%,100%{opacity:0;transform:translateY(52px)}
+    }
+    @keyframes hdr_scan{
+      0%,40%{opacity:1}
+      43%,91%{opacity:0}
+      95%,100%{opacity:1}
+    }
+    @keyframes hdr_done{
+      0%,41%{opacity:0}
+      45%,88%{opacity:1}
+      93%,100%{opacity:0}
+    }
+    @keyframes ocr_cards{
+      0%,41%{opacity:0;transform:translateY(6px)}
+      47%,88%{opacity:1;transform:translateY(0px)}
+      93%,100%{opacity:0;transform:translateY(6px)}
+    }
+    .beam{animation:scan_beam 8s ease-in-out infinite}
+    .hscan{animation:hdr_scan 8s ease infinite}
+    .hdone{animation:hdr_done 8s ease infinite}
+    .ocards{animation:ocr_cards 8s cubic-bezier(0.2,0.8,0.2,1) infinite}
+    </style><rect x="0.5" y="0.5" width="439" height="259" rx="12" fill="#141622" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+    <rect x="16" y="14" width="408" height="232" rx="11" fill="#1F2232" stroke="#353A51"/>
+    <defs><linearGradient id="lg-ocr-dark" x1="8" y1="0" x2="52" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7466FF"/><stop offset="100%" stop-color="#3530CA"/></linearGradient></defs><g transform="translate(28 22) scale(0.2500)"><rect x="1" y="1" width="62" height="62" rx="15" fill="url(#lg-ocr-dark)"/><rect x="13" y="14" width="38" height="15" rx="4" fill="#FFF"/><rect x="13" y="35" width="17" height="15" rx="4" fill="#FFF"/><path d="M37 42.5H51M45 35.5L52 42.5L45 49.5" fill="none" stroke="#80FFDC" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="50" y="34.5" font-size="11.5" font-weight="700" fill="#F2F3FC">SplitPaste</text>
+    <text x="410" y="34" font-size="9.5" fill="#ACB3CA" text-anchor="end">本机离线 OCR · Windows / RapidOCR</text>
+    <line x1="16" y1="45" x2="424" y2="45" stroke="#353A51"/>
+
+    <!-- Actual SplitPaste History Group Frame -->
+    <rect x="26" y="54" width="388" height="182" rx="9" fill="#1A1D2B" stroke="#353A51"/>
+
+    <!-- Group Header Row: exact text from splitpaste/app.py -->
+    <g class="hscan">
+      <text x="38" y="73" font-size="10.2" font-weight="600" fill="#F2F3FC">⌄  当前 · 09:30:22 · 图片 · 识别中…</text>
+    </g>
+    <g class="hdone" opacity="0">
+      <text x="38" y="73" font-size="10.2" font-weight="600" fill="#F2F3FC">⌄  当前 · 09:30:22 · 图片 · 识别 3 项</text>
+      <text x="382" y="73" font-size="9.5" fill="#ACB3CA" text-anchor="end">校改识别文字</text>
+    </g>
+    <text x="400" y="73" font-size="11" fill="#ACB3CA" text-anchor="middle">×</text>
+
+    <!-- Item 0: Image Thumbnail Card (no button inside) -->
+    <rect x="36" y="84" width="368" height="70" rx="8" fill="#1F2232" stroke="#353A51"/>
+    <g transform="translate(46 91)">
+      <rect width="128" height="56" rx="5" fill="#1A1D2B" stroke="#353A51"/>
+      <text x="10" y="18" font-size="9.5" font-weight="700" fill="#F2F3FC">王小川</text>
+      <text x="10" y="33" font-size="8.5" fill="#ACB3CA">138-0013-8000</text>
+      <text x="10" y="47" font-size="8.5" fill="#ACB3CA">上海浦东张江示例路</text>
+
+      <!-- Automatic Scanning Beam -->
+      <g class="beam" opacity="0">
+        <rect x="2" y="2" width="124" height="2.5" rx="1.2" fill="#ABA1FF"/>
+        <rect x="2" y="2" width="124" height="12" fill="#ABA1FF" opacity="0.16"/>
+      </g>
+    </g>
+    <text x="188" y="114" font-size="10.5" font-weight="600" fill="#F2F3FC">图片 · 640×360</text>
+    <text x="188" y="132" font-size="9.2" fill="#ACB3CA">截图入板自动识别 · 点击卡片粘贴原图</text>
+
+    <!-- Items 1..3: Auto-extracted Split Cards inside the same group -->
+    <g class="ocards" opacity="0">
+      <rect x="36" y="162" width="114" height="32" rx="7" fill="#332E59" stroke="#8376DE" stroke-width="1.2"/>
+      <text x="48" y="182" font-size="10.8" font-weight="600" fill="#C8C0FF">→  王小川</text>
+
+      <rect x="158" y="162" width="124" height="32" rx="7" fill="#1F2232" stroke="#353A51"/>
+      <text x="170" y="182" font-size="10.5" fill="#F2F3FC">○  138-0013-8000</text>
+
+      <rect x="290" y="162" width="114" height="32" rx="7" fill="#1F2232" stroke="#353A51"/>
+      <text x="302" y="182" font-size="10.5" fill="#F2F3FC">○  上海浦东张江…</text>
+
+      <text x="38" y="220" font-size="9.2" fill="#6CE4C1" font-weight="600">已收录图片（已识别 3 项）· 可直接逐项粘贴</text>
+    </g>
+    </svg>

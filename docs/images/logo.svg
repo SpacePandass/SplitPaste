@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64" role="img" aria-label="SplitPaste Logo">
+  <title>SplitPaste</title>
+  <defs>
+    <linearGradient id="sp-bg" x1="8" y1="0" x2="52" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7466FF"/>
+      <stop offset="100%" stop-color="#3530CA"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#sp-bg)"/>
+  <rect x="13" y="14" width="38" height="15" rx="4" fill="#FFFFFF"/>
+  <rect x="13" y="35" width="17" height="15" rx="4" fill="#FFFFFF"/>
+  <path d="M37 42.5H51M45 35.5L52 42.5L45 49.5" fill="none" stroke="#80FFDC" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

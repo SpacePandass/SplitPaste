@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="260" viewBox="0 0 440 260" role="img" aria-label="SplitPaste · 自定义分隔符与完整匹配"><title>SplitPaste · 自定义分隔符与完整匹配</title><style>text{font-family:'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+    @keyframes p1_on{0%,24%{opacity:0}26%,88%{opacity:1}92%,100%{opacity:0}}
+    @keyframes p2_on{0%,52%{opacity:0}54%,88%{opacity:1}92%,100%{opacity:0}}
+    @keyframes st0{0%,24%{opacity:1}27%,89%{opacity:0}93%,100%{opacity:1}}
+    @keyframes st1{0%,25%{opacity:0}28%,52%{opacity:1}55%,100%{opacity:0}}
+    @keyframes st2{0%,53%{opacity:0}56%,88%{opacity:1}92%,100%{opacity:0}}
+    @keyframes r1{0%,23%{opacity:0;transform:scale(0.3)}24%{opacity:0.65;transform:scale(0.3)}30%{opacity:0;transform:scale(1.2)}100%{opacity:0;transform:scale(1.2)}}
+    @keyframes r2{0%,51%{opacity:0;transform:scale(0.3)}52%{opacity:0.65;transform:scale(0.3)}58%{opacity:0;transform:scale(1.2)}100%{opacity:0;transform:scale(1.2)}}
+    @keyframes cur_cd{
+      0%{transform:translate(360px,235px);opacity:0}
+      6%{transform:translate(360px,220px);opacity:1}
+      20%,30%{transform:translate(274px,74px);opacity:1}
+      48%,58%{transform:translate(332px,74px);opacity:1}
+      72%{transform:translate(370px,215px);opacity:1}
+      80%,100%{transform:translate(370px,215px);opacity:0}
+    }
+    .p1{animation:p1_on 8s ease infinite}
+    .p2{animation:p2_on 8s ease infinite}
+    .st0{animation:st0 8s ease infinite}
+    .st1{animation:st1 8s ease infinite}
+    .st2{animation:st2 8s ease infinite}
+    .r1{animation:r1 8s ease-out infinite;transform-box:fill-box;transform-origin:center}
+    .r2{animation:r2 8s ease-out infinite;transform-box:fill-box;transform-origin:center}
+    .cur{animation:cur_cd 8s cubic-bezier(0.4,0,0.2,1) infinite}
+    </style><rect x="0.5" y="0.5" width="439" height="259" rx="12" fill="#F5F6FA" stroke="rgba(32,36,58,0.13)" stroke-width="1"/>
+    <rect x="16" y="14" width="408" height="232" rx="11" fill="#FFFFFF" stroke="#DDE1ED"/>
+    <defs><linearGradient id="lg-cd-light" x1="8" y1="0" x2="52" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7466FF"/><stop offset="100%" stop-color="#3530CA"/></linearGradient></defs><g transform="translate(28 23) scale(0.2500)"><rect x="1" y="1" width="62" height="62" rx="15" fill="url(#lg-cd-light)"/><rect x="13" y="14" width="38" height="15" rx="4" fill="#FFF"/><rect x="13" y="35" width="17" height="15" rx="4" fill="#FFF"/><path d="M37 42.5H51M45 35.5L52 42.5L45 49.5" fill="none" stroke="#80FFDC" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="50" y="35.5" font-size="11.5" font-weight="700" fill="#20243A">拆分规则 · 完整匹配</text>
+    <rect x="334" y="23" width="76" height="18" rx="9" fill="#EEEBFF"/>
+    <text x="372" y="35" font-size="9.5" font-weight="600" fill="#4736BC" text-anchor="middle">长分隔符优先</text>
+    <line x1="16" y1="48" x2="424" y2="48" stroke="#DDE1ED"/>
+
+    <!-- Delimiter Bar -->
+    <text x="28" y="76" font-size="10.5" font-weight="600" fill="#586176">拆分</text>
+    <rect x="62" y="60" width="44" height="24" rx="7" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.2"/>
+    <text x="84" y="76" font-size="10.5" font-weight="600" fill="#4736BC" text-anchor="middle">逗号</text>
+    <rect x="112" y="60" width="44" height="24" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <text x="134" y="76" font-size="10.5" fill="#586176" text-anchor="middle">空格</text>
+    <rect x="162" y="60" width="44" height="24" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <text x="184" y="76" font-size="10.5" fill="#586176" text-anchor="middle">Tab</text>
+    <rect x="212" y="60" width="32" height="24" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <text x="228" y="76" font-size="12" fill="#586176" text-anchor="middle">+</text>
+
+    <!-- Custom pill 1: || -->
+    <g transform="translate(252 60)">
+      <rect width="44" height="24" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="22" y="16" font-size="11" font-weight="600" fill="#586176" text-anchor="middle">||</text>
+      <g class="p1" opacity="0">
+        <rect width="44" height="24" rx="7" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.4"/>
+        <text x="22" y="16" font-size="11" font-weight="700" fill="#4736BC" text-anchor="middle">||</text>
+      </g>
+    </g>
+
+    <!-- Custom pill 2: --> -->
+    <g transform="translate(302 60)">
+      <rect width="58" height="24" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="29" y="16" font-size="11" font-weight="600" fill="#586176" text-anchor="middle">--&gt;</text>
+      <g class="p2" opacity="0">
+        <rect width="58" height="24" rx="7" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.4"/>
+        <text x="29" y="16" font-size="11" font-weight="700" fill="#4736BC" text-anchor="middle">--&gt;</text>
+      </g>
+    </g>
+
+    <!-- Source bar -->
+    <rect x="28" y="96" width="384" height="28" rx="7" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <text x="40" y="114" font-size="10.5" fill="#586176">原文</text>
+    <text x="72" y="114" font-size="11.5" font-weight="600" fill="#20243A">A|B<tspan font-weight="700" fill="#5545D9">||</tspan>C<tspan font-weight="700" fill="#5545D9">--&gt;</tspan>D</text>
+    <text x="398" y="114" font-size="9.5" fill="#8C93A6" text-anchor="end">保留单个 | 不误拆</text>
+
+    <!-- State 0: 1 unsplit card -->
+    <g class="st0">
+      <text x="28" y="144" font-size="10" fill="#586176">当前批次 · 1 项</text>
+      <rect x="28" y="152" width="384" height="36" rx="8" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.2"/>
+      <text x="42" y="174.5" font-size="12" font-weight="600" fill="#4736BC">→  A|B||C--&gt;D</text>
+    </g>
+
+    <!-- State 1: 2 cards -->
+    <g class="st1" opacity="0">
+      <text x="28" y="144" font-size="10" fill="#586176">当前批次 · 2 项（已启用 ||）</text>
+      <rect x="28" y="152" width="186" height="36" rx="8" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.2"/>
+      <text x="42" y="174.5" font-size="12" font-weight="600" fill="#4736BC">→  A|B</text>
+      <rect x="224" y="152" width="188" height="36" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="238" y="174.5" font-size="12" fill="#20243A">○  C--&gt;D</text>
+    </g>
+
+    <!-- State 2: 3 cards -->
+    <g class="st2" opacity="0">
+      <text x="28" y="144" font-size="10" fill="#08745D" font-weight="600">当前批次 · 3 项（已启用 || 与 --&gt;）</text>
+      <rect x="28" y="152" width="122" height="36" rx="8" fill="#EEEBFF" stroke="#9388F4" stroke-width="1.2"/>
+      <text x="42" y="174.5" font-size="12" font-weight="600" fill="#4736BC">→  A|B</text>
+      <rect x="160" y="152" width="122" height="36" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="174" y="174.5" font-size="12" fill="#20243A">○  C</text>
+      <rect x="292" y="152" width="120" height="36" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="306" y="174.5" font-size="12" fill="#20243A">○  D</text>
+      <rect x="28" y="198" width="384" height="32" rx="7" fill="#DDF7F0" stroke="#7BD8BE"/>
+      <text x="220" y="218" font-size="10.5" font-weight="600" fill="#08745D" text-anchor="middle">✓ 每个自定义分隔符独立开关，亦支持快速预设（键值对 / 逗号 / Tab）</text>
+    </g>
+
+    <g transform="translate(274 72)"><circle class="r1" r="10" fill="none" stroke="#5545D9" stroke-width="1.6" opacity="0"/></g>
+    <g transform="translate(331 72)"><circle class="r2" r="10" fill="none" stroke="#5545D9" stroke-width="1.6" opacity="0"/></g>
+    <g class="cur"><path d="M0 0v15.5l3.9-3.5 2.4 5.6 2.3-1-2.4-5.5h5.2z" fill="#FFFFFF" stroke="#1B1C22" stroke-width="1.15" stroke-linejoin="round"/></g>
+    </svg>

@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="260" viewBox="0 0 440 260" role="img" aria-label="SplitPaste · Excel 选区网格自动写入"><title>SplitPaste · Excel 选区网格自动写入</title><style>text{font-family:'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+    @keyframes sel_rect{
+      0%,14%{width:0px;height:0px;opacity:0}
+      16%{width:54px;height:30px;opacity:1}
+      38%,88%{width:110px;height:62px;opacity:1}
+      93%,100%{width:110px;height:62px;opacity:0}
+    }
+    @keyframes st_idle{
+      0%,39%{opacity:1}
+      42%,89%{opacity:0}
+      93%,100%{opacity:1}
+    }
+    @keyframes st_done{
+      0%,39%{opacity:0}
+      42%,89%{opacity:1}
+      93%,100%{opacity:0}
+    }
+    @keyframes xl_fill{
+      0%,39%{opacity:0}
+      43%,88%{opacity:1}
+      93%,100%{opacity:0}
+    }
+    @keyframes cur_xl{
+      0%{transform:translate(182px,232px);opacity:0}
+      6%{transform:translate(56px,106px);opacity:1}
+      14%{transform:translate(56px,106px);opacity:1}
+      38%,45%{transform:translate(114px,140px);opacity:1}
+      62%{transform:translate(182px,224px);opacity:1}
+      72%,100%{transform:translate(182px,224px);opacity:0}
+    }
+    .selr{animation:sel_rect 8s cubic-bezier(0.3,0,0.2,1) infinite}
+    .stid{animation:st_idle 8s ease infinite}
+    .stdo{animation:st_done 8s ease infinite}
+    .xlf{animation:xl_fill 8s ease infinite}
+    .cur{animation:cur_xl 8s cubic-bezier(0.4,0,0.2,1) infinite}
+    </style><rect x="0.5" y="0.5" width="439" height="259" rx="12" fill="#F5F6FA" stroke="rgba(32,36,58,0.13)" stroke-width="1"/>
+    <!-- Left: SplitPaste Window with actual Group + ExcelGrid -->
+    <rect x="14" y="14" width="204" height="232" rx="11" fill="#FFFFFF" stroke="#DDE1ED"/>
+    <defs><linearGradient id="lg-xl-light" x1="8" y1="0" x2="52" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7466FF"/><stop offset="100%" stop-color="#3530CA"/></linearGradient></defs><g transform="translate(24 22) scale(0.2500)"><rect x="1" y="1" width="62" height="62" rx="15" fill="url(#lg-xl-light)"/><rect x="13" y="14" width="38" height="15" rx="4" fill="#FFF"/><rect x="13" y="35" width="17" height="15" rx="4" fill="#FFF"/><path d="M37 42.5H51M45 35.5L52 42.5L45 49.5" fill="none" stroke="#80FFDC" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="45" y="34.5" font-size="11.5" font-weight="700" fill="#20243A">SplitPaste</text>
+    <line x1="14" y1="45" x2="218" y2="45" stroke="#DDE1ED"/>
+
+    <!-- History Group Frame (actual SplitPaste group style) -->
+    <rect x="22" y="54" width="188" height="156" rx="9" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <text x="32" y="71" font-size="9.5" font-weight="600" fill="#20243A">⌄ 当前 · Excel · 3 行 × 3 列</text>
+    <text x="32" y="85" font-size="8.6" fill="#586176">Excel · 松开即写入工作表</text>
+
+    <!-- 3x3 ExcelGrid -->
+    <g transform="translate(28 94)">
+      <rect x="0" y="0" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="27" y="19" font-size="10.5" fill="#20243A" text-anchor="middle">0042</text>
+      <rect x="56" y="0" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="83" y="19" font-size="10.5" fill="#20243A" text-anchor="middle">林小雨</text>
+      <rect x="112" y="0" width="64" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="144" y="19" font-size="10" fill="#586176" text-anchor="middle">研发部</text>
+
+      <rect x="0" y="32" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="27" y="51" font-size="10.5" fill="#20243A" text-anchor="middle">0043</text>
+      <rect x="56" y="32" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="83" y="51" font-size="10.5" fill="#20243A" text-anchor="middle">陈知行</text>
+      <rect x="112" y="32" width="64" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="144" y="51" font-size="10" fill="#586176" text-anchor="middle">产品部</text>
+
+      <rect x="0" y="64" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="27" y="83" font-size="10.5" fill="#586176" text-anchor="middle">0044</text>
+      <rect x="56" y="64" width="54" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="83" y="83" font-size="10.5" fill="#586176" text-anchor="middle">周明远</text>
+      <rect x="112" y="64" width="64" height="30" rx="4" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="144" y="83" font-size="10" fill="#586176" text-anchor="middle">设计部</text>
+
+      <!-- Drag selection overlay -->
+      <rect class="selr" x="0" y="0" width="0" height="0" rx="5" fill="#5545D9" fill-opacity="0.18" stroke="#5545D9" stroke-width="1.8" opacity="0"/>
+    </g>
+
+    <!-- Bottom StatusBar (actual QLabel#StatusBar, no fake button) -->
+    <text class="stid" x="26" y="232" font-size="9.2" fill="#586176">拖动框选区域，松开自动粘贴</text>
+    <text class="stdo" x="26" y="232" font-size="9.2" font-weight="600" fill="#08745D" opacity="0">已写入 Sheet1!B2:C3（4 格）</text>
+
+    <!-- Right: Excel Worksheet -->
+    <rect x="230" y="14" width="196" height="232" rx="11" fill="#FFFFFF" stroke="#DDE1ED"/>
+    <rect x="230.5" y="14.5" width="195" height="30" rx="10" fill="#1F8F4E"/>
+    <rect x="230.5" y="34" width="195" height="11" fill="#1F8F4E"/>
+    <text x="244" y="33.5" font-size="11" font-weight="700" fill="#FFFFFF">Excel · 员工名册.xlsx</text>
+
+    <!-- Spreadsheet headers -->
+    <g transform="translate(240 56)">
+      <rect x="0" y="0" width="24" height="22" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <rect x="24" y="0" width="50" height="22" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="49" y="15" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">A</text>
+      <rect x="74" y="0" width="52" height="22" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="100" y="15" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">B</text>
+      <rect x="126" y="0" width="50" height="22" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="151" y="15" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">C</text>
+
+      <!-- Row 1 -->
+      <rect x="0" y="22" width="24" height="28" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="12" y="40" font-size="10" fill="#586176" text-anchor="middle">1</text>
+      <rect x="24" y="22" width="50" height="28" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="49" y="40" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">序号</text>
+      <rect x="74" y="22" width="52" height="28" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="100" y="40" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">工号</text>
+      <rect x="126" y="22" width="50" height="28" fill="#F8F9FC" stroke="#DDE1ED"/>
+      <text x="151" y="40" font-size="10" font-weight="600" fill="#586176" text-anchor="middle">姓名</text>
+
+      <!-- Row 2 -->
+      <rect x="0" y="50" width="24" height="30" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="12" y="69" font-size="10" fill="#586176" text-anchor="middle">2</text>
+      <rect x="24" y="50" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="49" y="69" font-size="10" fill="#586176" text-anchor="middle">1</text>
+      <rect x="74" y="50" width="52" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <rect x="126" y="50" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+
+      <!-- Row 3 -->
+      <rect x="0" y="80" width="24" height="30" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="12" y="99" font-size="10" fill="#586176" text-anchor="middle">3</text>
+      <rect x="24" y="80" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <text x="49" y="99" font-size="10" fill="#586176" text-anchor="middle">2</text>
+      <rect x="74" y="80" width="52" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <rect x="126" y="80" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+
+      <!-- Row 4 -->
+      <rect x="0" y="110" width="24" height="30" fill="#EDF0F7" stroke="#DDE1ED"/>
+      <text x="12" y="129" font-size="10" fill="#586176" text-anchor="middle">4</text>
+      <rect x="24" y="110" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <rect x="74" y="110" width="52" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+      <rect x="126" y="110" width="50" height="30" fill="#FFFFFF" stroke="#DDE1ED"/>
+
+      <!-- Active Target B2 anchor -->
+      <rect x="74" y="50" width="52" height="30" fill="none" stroke="#1F8F4E" stroke-width="1.8"/>
+
+      <!-- Populated values immediately after drag release -->
+      <g class="xlf" opacity="0">
+        <rect x="74" y="50" width="102" height="60" fill="#E5F6EC" stroke="#1F8F4E" stroke-width="1.8"/>
+        <line x1="126" y1="50" x2="126" y2="110" stroke="#DDE1ED"/>
+        <line x1="74" y1="80" x2="176" y2="80" stroke="#DDE1ED"/>
+        <text x="100" y="69" font-size="10.5" font-weight="600" fill="#20243A" text-anchor="middle">0042</text>
+        <text x="151" y="69" font-size="10.5" font-weight="600" fill="#20243A" text-anchor="middle">林小雨</text>
+        <text x="100" y="99" font-size="10.5" font-weight="600" fill="#20243A" text-anchor="middle">0043</text>
+        <text x="151" y="99" font-size="10.5" font-weight="600" fill="#20243A" text-anchor="middle">陈知行</text>
+      </g>
+    </g>
+
+    <text x="328" y="226" font-size="9.5" fill="#8C93A6" text-anchor="middle">选中单元格后自动粘贴 · 保留前导零</text>
+    <g class="cur"><path d="M0 0v15.5l3.9-3.5 2.4 5.6 2.3-1-2.4-5.5h5.2z" fill="#FFFFFF" stroke="#1B1C22" stroke-width="1.15" stroke-linejoin="round"/></g>
+    </svg>

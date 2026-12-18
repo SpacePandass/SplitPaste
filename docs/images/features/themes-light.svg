@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="260" viewBox="0 0 440 260" role="img" aria-label="SplitPaste · 内置主题与自定义外观"><title>SplitPaste · 内置主题与自定义外观</title><style>text{font-family:'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+    @keyframes th0{0%,30%{opacity:1}34%,96%{opacity:0}100%{opacity:1}}
+    @keyframes th1{0%,31%{opacity:0}35%,63%{opacity:1}67%,100%{opacity:0}}
+    @keyframes th2{0%,64%{opacity:0}68%,96%{opacity:1}100%{opacity:0}}
+    @keyframes sw_ring{
+      0%,31%{transform:translate(0px,0px)}
+      35%,64%{transform:translate(0px,42px)}
+      68%,97%{transform:translate(0px,84px)}
+      100%{transform:translate(0px,0px)}
+    }
+    @keyframes cur_th{
+      0%,22%{transform:translate(124px,91px);opacity:1}
+      30%,54%{transform:translate(124px,133px);opacity:1}
+      62%,88%{transform:translate(124px,175px);opacity:1}
+      96%,100%{transform:translate(124px,91px);opacity:1}
+    }
+    .th0{animation:th0 9s ease infinite}
+    .th1{animation:th1 9s ease infinite}
+    .th2{animation:th2 9s ease infinite}
+    .swr{animation:sw_ring 9s cubic-bezier(0.2,0.8,0.2,1) infinite}
+    .cur{animation:cur_th 9s cubic-bezier(0.4,0,0.2,1) infinite}
+    </style><rect x="0.5" y="0.5" width="439" height="259" rx="12" fill="#F5F6FA" stroke="rgba(32,36,58,0.13)" stroke-width="1"/>
+    <!-- Left: Theme Selector Sidebar -->
+    <rect x="16" y="24" width="146" height="212" rx="11" fill="#FFFFFF" stroke="#DDE1ED"/>
+    <text x="30" y="48" font-size="11" font-weight="700" fill="#20243A">外观与主题</text>
+    <text x="30" y="62" font-size="9" fill="#586176">支持背景图、模糊与透明度</text>
+
+    <!-- Swatch 1 -->
+    <rect x="26" y="72" width="126" height="34" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <circle cx="44" cy="89" r="8" fill="#5545D9" stroke="#DDE1ED" stroke-width="1.5"/>
+    <text x="60" y="93" font-size="10.5" font-weight="600" fill="#20243A">默认浅色</text>
+
+    <!-- Swatch 2 -->
+    <rect x="26" y="114" width="126" height="34" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <circle cx="44" cy="131" r="8" fill="#1F2232" stroke="#ABA1FF" stroke-width="1.8"/>
+    <text x="60" y="135" font-size="10.5" font-weight="600" fill="#20243A">默认深色</text>
+
+    <!-- Swatch 3 -->
+    <rect x="26" y="156" width="126" height="34" rx="8" fill="#F8F9FC" stroke="#DDE1ED"/>
+    <circle cx="44" cy="173" r="8" fill="#B83B5E" stroke="#F5C6D6" stroke-width="1.8"/>
+    <text x="60" y="177" font-size="10.5" font-weight="600" fill="#20243A">粉黛速写</text>
+
+    <text x="89" y="218" font-size="9" fill="#8C93A6" text-anchor="middle">+ 15 款插画预设 &amp; JSON</text>
+
+    <!-- Active Selection Ring -->
+    <rect class="swr" x="26" y="72" width="126" height="34" rx="8" fill="none" stroke="#5545D9" stroke-width="1.8"/>
+
+    <!-- Right: Live Preview -->
+    
+        <g class="th0" opacity="1">
+          <rect x="176" y="24" width="242" height="212" rx="12" fill="#F5F6FA" stroke="#DDE1ED" stroke-width="1.2"/>
+          
+          <rect x="188" y="34" width="218" height="30" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#DDE1ED"/>
+          <rect x="196" y="42" width="14" height="14" rx="4" fill="#5545D9"/>
+          <text x="216" y="53" font-size="10.5" font-weight="700" fill="#20243A">SplitPaste</text>
+          <rect x="336" y="41" width="62" height="16" rx="8" fill="#EEEBFF"/>
+          <text x="367" y="52" font-size="8.8" font-weight="600" fill="#4736BC" text-anchor="middle">默认浅色</text>
+
+          <rect x="188" y="72" width="218" height="26" rx="7" fill="#5545D9"/>
+          <text x="297" y="89" font-size="10" font-weight="600" fill="#FFFFFF" text-anchor="middle">→ 粘贴下一项 · 1/3</text>
+
+          <rect x="188" y="106" width="218" height="32" rx="8" fill="#EEEBFF" fill-opacity="0.94" stroke="#9388F4" stroke-width="1.2"/>
+          <text x="200" y="126" font-size="10.5" font-weight="600" fill="#4736BC">→  林小雨</text>
+
+          <rect x="188" y="144" width="218" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#DDE1ED"/>
+          <text x="200" y="164" font-size="10.5" fill="#20243A">○  A-204</text>
+
+          <rect x="188" y="182" width="218" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#DDE1ED"/>
+          <text x="200" y="202" font-size="10.5" fill="#586176">○  lin@example.test</text>
+        </g>
+        
+    
+        <g class="th1" opacity="0">
+          <rect x="176" y="24" width="242" height="212" rx="12" fill="#141622" stroke="#353A51" stroke-width="1.2"/>
+          
+          <rect x="188" y="34" width="218" height="30" rx="8" fill="#1F2232" fill-opacity="0.92" stroke="#353A51"/>
+          <rect x="196" y="42" width="14" height="14" rx="4" fill="#ABA1FF"/>
+          <text x="216" y="53" font-size="10.5" font-weight="700" fill="#F2F3FC">SplitPaste</text>
+          <rect x="336" y="41" width="62" height="16" rx="8" fill="#332E59"/>
+          <text x="367" y="52" font-size="8.8" font-weight="600" fill="#C8C0FF" text-anchor="middle">默认深色</text>
+
+          <rect x="188" y="72" width="218" height="26" rx="7" fill="#ABA1FF"/>
+          <text x="297" y="89" font-size="10" font-weight="600" fill="#171432" text-anchor="middle">→ 粘贴下一项 · 1/3</text>
+
+          <rect x="188" y="106" width="218" height="32" rx="8" fill="#332E59" fill-opacity="0.94" stroke="#8376DE" stroke-width="1.2"/>
+          <text x="200" y="126" font-size="10.5" font-weight="600" fill="#C8C0FF">→  林小雨</text>
+
+          <rect x="188" y="144" width="218" height="32" rx="8" fill="#1F2232" fill-opacity="0.92" stroke="#353A51"/>
+          <text x="200" y="164" font-size="10.5" fill="#F2F3FC">○  A-204</text>
+
+          <rect x="188" y="182" width="218" height="32" rx="8" fill="#1F2232" fill-opacity="0.92" stroke="#353A51"/>
+          <text x="200" y="202" font-size="10.5" fill="#ACB3CA">○  lin@example.test</text>
+        </g>
+        
+    
+        <g class="th2" opacity="0">
+          <rect x="176" y="24" width="242" height="212" rx="12" fill="#FBF4F6" stroke="#E8CFD7" stroke-width="1.2"/>
+          <defs><linearGradient id="rose-g" x1="176" y1="24" x2="418" y2="236" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FCE8EE"/><stop offset="55%" stop-color="#F8D8E3"/><stop offset="100%" stop-color="#F2C6D6"/></linearGradient></defs><rect x="176" y="24" width="242" height="212" rx="12" fill="url(#rose-g)"/><circle cx="380" cy="60" r="42" fill="#E89CB4" opacity="0.28"/><circle cx="218" cy="200" r="48" fill="#B83B5E" opacity="0.14"/>
+          <rect x="188" y="34" width="218" height="30" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#E8CFD7"/>
+          <rect x="196" y="42" width="14" height="14" rx="4" fill="#B83B5E"/>
+          <text x="216" y="53" font-size="10.5" font-weight="700" fill="#331B24">SplitPaste</text>
+          <rect x="336" y="41" width="62" height="16" rx="8" fill="#FCE8EE"/>
+          <text x="367" y="52" font-size="8.8" font-weight="600" fill="#9E2D4D" text-anchor="middle">背景模糊</text>
+
+          <rect x="188" y="72" width="218" height="26" rx="7" fill="#B83B5E"/>
+          <text x="297" y="89" font-size="10" font-weight="600" fill="#FFFFFF" text-anchor="middle">→ 粘贴下一项 · 1/3</text>
+
+          <rect x="188" y="106" width="218" height="32" rx="8" fill="#FCE8EE" fill-opacity="0.94" stroke="#DF8DA4" stroke-width="1.2"/>
+          <text x="200" y="126" font-size="10.5" font-weight="600" fill="#9E2D4D">→  林小雨</text>
+
+          <rect x="188" y="144" width="218" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#E8CFD7"/>
+          <text x="200" y="164" font-size="10.5" fill="#331B24">○  A-204</text>
+
+          <rect x="188" y="182" width="218" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.92" stroke="#E8CFD7"/>
+          <text x="200" y="202" font-size="10.5" fill="#6E4E5A">○  lin@example.test</text>
+        </g>
+        
+
+    <g class="cur"><path d="M0 0v15.5l3.9-3.5 2.4 5.6 2.3-1-2.4-5.5h5.2z" fill="#FFFFFF" stroke="#1B1C22" stroke-width="1.15" stroke-linejoin="round"/></g>
+    </svg>
