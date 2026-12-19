@@ -64,6 +64,36 @@ def split_text(text: str, options: SplitOptions | None = None) -> list[str]:
 
 
 _PRESERVED_COLON_PREFIX_RE = re.compile(r"^\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*://|[a-zA-Z]:[\\/])")
+_STANDALONE_COLON_VALUE_RE = re.compile(
+    r"(?:"
+    # Clock time, e.g. 10:30, 09:15:00, 10:30:45.123, 2:30 PM
+    r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:\s*[AaPp][Mm])?"
+    r"|"
+    # Date-time, e.g. 2026-12-19 10:30:00, 2026/12/19 09:05, 2026-12-19T10:30:00+08:00
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?"
+    r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?"
+    r"|"
+    # IPv4 host:port (with optional path), e.g. 127.0.0.1:8080, 192.168.1.10:443/api
+    r"(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}(?:/\S*)?"
+    r"|"
+    # MAC address, e.g. AA:BB:CC:DD:EE:FF
+    r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"
+    r"|"
+    # Full IPv6 address, e.g. 2001:0db8:85a3:0000:0000:8a2e:0370:7334
+    r"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}(?:%\S+)?"
+    r"|"
+    # Compressed IPv6 address, e.g. 2001:db8::1, fe80::1%eth0
+    r"[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?(?:%\S+)?"
+    r")"
+)
+
+
+def _should_preserve_colon(item: str) -> bool:
+    """Return True when *item* is a standalone colon-bearing value, not a key:value pair."""
+    if _PRESERVED_COLON_PREFIX_RE.match(item):
+        return True
+    stripped = item.strip()
+    return bool(stripped and _STANDALONE_COLON_VALUE_RE.fullmatch(stripped))
 
 
 def try_split_text(text: str, opts: SplitOptions) -> list[str] | None:
@@ -80,7 +110,7 @@ def try_split_text(text: str, opts: SplitOptions) -> list[str] | None:
 
     result: list[str] = []
     for item in raw_items:
-        if opts.key_value and not _PRESERVED_COLON_PREFIX_RE.match(item):
+        if opts.key_value and not _should_preserve_colon(item):
             delimiter = re.search(r"[:：]", item)
             if delimiter and item[:delimiter.start()].strip():
                 item = item[delimiter.end():]

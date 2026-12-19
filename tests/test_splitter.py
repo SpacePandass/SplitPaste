@@ -66,3 +66,50 @@ def test_key_value_mode_preserves_standalone_urls_and_windows_paths():
         "C:\\Users\\panda\\report.xlsx",
         "D:/Projects/SplitPaste",
     ]
+
+
+def test_key_value_mode_preserves_standalone_timestamps_ips_and_macs():
+    text = (
+        "10:30\n"
+        "09:15:00\n"
+        "10:30:45.123\n"
+        "2:30 PM\n"
+        "2026-12-19 10:30:00\n"
+        "2026/12/19 09:05\n"
+        "2026-12-19T10:30:00Z\n"
+        "2026-12-19T10:30:00+08:00\n"
+        "127.0.0.1:8080\n"
+        "192.168.1.10:443/api\n"
+        "AA:BB:CC:DD:EE:FF\n"
+        "2001:db8::1\n"
+        "fe80::1%eth0\n"
+        "2001:0db8:85a3:0000:0000:8a2e:0370:7334\n"
+        "::1"
+    )
+    opt = SplitOptions(comma=False, semicolon=False, key_value=True)
+    assert split_text(text, opt) == text.splitlines()
+
+
+def test_key_value_mode_still_strips_labels_for_structured_values_and_numbered_items():
+    text = (
+        "时间：2026-12-19 10:30:00\n"
+        "地址: 127.0.0.1:8080\n"
+        "MAC: AA:BB:CC:DD:EE:FF\n"
+        "IPv6: 2001:db8::1\n"
+        "1: first item\n"
+        "10: note"
+    )
+    opt = SplitOptions(comma=False, semicolon=False, key_value=True)
+    assert split_text(text, opt) == [
+        "2026-12-19 10:30:00",
+        "127.0.0.1:8080",
+        "AA:BB:CC:DD:EE:FF",
+        "2001:db8::1",
+        "first item",
+        "note",
+    ]
+
+
+def test_key_value_mode_preserves_standalone_colon_values_without_stripping():
+    opt = SplitOptions(comma=False, semicolon=False, key_value=True, strip_items=False)
+    assert split_text("  10:30  \n  127.0.0.1:8080 ", opt) == ["  10:30  ", "  127.0.0.1:8080 "]
