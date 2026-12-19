@@ -32,11 +32,21 @@ _EN: dict[str, str] = {
     "search_no_match": "No matching history",
     "split_no_items": "No items to display under current split rules\n\nAdjust delimiters above or disable \"Ignore empty\"",
     "pinned_header": "Pinned",
+    "pinned_toggle_tip": "Collapse / expand pinned items (saved independently)",
+    "add_pinned_tip": "Add a pinned item directly (keeps clipboard untouched)",
+    "add_pinned_title": "Add Pinned Item",
+    "add_pinned_hint": "Saved independently in Pinned; clearing history will not remove it.",
     "pin_card_tip": "Pin this item to top (saved independently)",
     "pinned_card_tip": "Already pinned (manage in Pinned section)",
     "unpin_card_tip": "Remove pinned item",
     "drag_reorder_tip": "Drag to reorder pinned items",
     "clear_all_pinned_btn": "Delete All Pinned",
+    "current_prefix": "Active · ",
+    "set_current_btn": "Use",
+    "view_raw_btn": "View Raw",
+    "ocr_btn": "OCR",
+    "ocr_retry_btn": "Retry OCR",
+    "ocr_edit_btn": "Edit OCR",
     "status_ready": "Click item to paste · Right-click to toggle done",
     "empty_hint": "No clipboard history yet\n\nCopy text, images, files or click「Read」\nClick a split card to paste",
     # Settings dialog tabs & buttons
@@ -75,11 +85,21 @@ _ZH: dict[str, str] = {
     "search_no_match": "未找到匹配的历史记录",
     "split_no_items": "当前拆分规则下没有可显示的条目\n\n可调整上方分隔符或在设置中关闭「忽略空条目」",
     "pinned_header": "已置顶",
+    "pinned_toggle_tip": "点击折叠 / 展开置顶区（置顶项独立保存，清空历史不删除）",
+    "add_pinned_tip": "新增一条置顶记录（不改变当前剪贴板）",
+    "add_pinned_title": "新增置顶记录",
+    "add_pinned_hint": "将独立保存到置顶区，清空普通历史不会删除。",
     "pin_card_tip": "置顶此条记录（独立保存，清空历史不删除）",
     "pinned_card_tip": "已在置顶区（可在顶部置顶区管理）",
     "unpin_card_tip": "删除此条置顶记录",
     "drag_reorder_tip": "按住拖动调整置顶顺序",
     "clear_all_pinned_btn": "全部删除置顶",
+    "current_prefix": "当前 · ",
+    "set_current_btn": "设为当前",
+    "view_raw_btn": "查看原文",
+    "ocr_btn": "识别文字",
+    "ocr_retry_btn": "重试识别",
+    "ocr_edit_btn": "校改识别文字",
     "status_ready": "点击条目粘贴 · 右键切换完成状态",
     "empty_hint": "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
     "settings_title": "SplitPaste 设置",
@@ -97,3 +117,10 @@ _ZH: dict[str, str] = {
 def tr(key: str, language: str = "zh_CN") -> str:
     table = _EN if language == "en_US" else _ZH
     return table.get(key, _ZH.get(key, key))
+
+
+def format_count(count: int, kind: str = "items", language: str = "zh_CN") -> str:
+    """Format a localized entry or item count label."""
+    if language == "en_US":
+        return f"{count} item" if count == 1 else f"{count} items"
+    return f"{count}条" if kind == "badge" else f"{count} 项"

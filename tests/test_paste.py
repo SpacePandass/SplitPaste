@@ -1948,3 +1948,131 @@ def test_inline_search_filters_pinned_items(window):
     assert set(window._card_buttons.keys()) == {(app.PINNED_ENTRY_ID, 0), (app.PINNED_ENTRY_ID, 1)}
 
 
+def test_removing_pinned_item_before_batch_start_keeps_next_target_aligned(window):
+    entry = window.add_clipboard_text("A,B,C")
+    for idx in range(3):
+        window._pin_card(entry.entry_id, idx)
+    window._select_batch(app.PINNED_ENTRY_ID)
+
+    for expected in ("A", "B"):
+        window.paste_next_item()
+        assert window._queue.jobs[0].text == expected
+        window._queue._step()
+        window._queue._step()
+
+    assert window._batch_start == 2
+    assert window._next_target == (app.PINNED_ENTRY_ID, 2)
+
+    window._card_buttons[(app.PINNED_ENTRY_ID, 0)].remove_btn.click()
+    assert [item.text for item in window._pinned.items] == ["B", "C"]
+    assert window._batch_start == 1
+    assert window._next_target == (app.PINNED_ENTRY_ID, 1)
+
+    window.paste_next_item()
+    assert window._queue.jobs[0].text == "C"
+
+
+def test_toggling_delimiter_preserves_active_pinned_batch_progress(window):
+    entry = window.add_clipboard_text("A,B,C")
+    for idx in range(3):
+        window._pin_card(entry.entry_id, idx)
+    window._select_batch(app.PINNED_ENTRY_ID)
+
+    window.paste_target(app.PINNED_ENTRY_ID, 1)
+    window._queue._step()
+    window._queue._step()
+    assert window._batch_start == 2
+    assert window._next_target == (app.PINNED_ENTRY_ID, 2)
+
+    window.btn_comma.setChecked(False)
+    assert window._active_entry_id == app.PINNED_ENTRY_ID
+    assert window._batch_start == 2
+    assert window._next_target == (app.PINNED_ENTRY_ID, 2)
+
+    window.paste_next_item()
+    assert window._queue.jobs[0].text == "C"
+
+
+def test_add_pinned_item_button_validates_and_persists_without_touching_history(window, tmp_path):
+    from PySide6.QtCore import QTimer
+
+    window._persist_config = True
+    entry = window.add_clipboard_text("first")
+    window._pin_card(entry.entry_id, 0)
+    window._clear_history()
+
+    _, pframe = window._pinned_frame
+    add_btn = next(b for b in pframe.findChildren(app.QPushButton) if b.text() == "＋")
+
+    def submit(text: str):
+        def _act():
+            dialog = window._settings_dialog
+            assert dialog is not None
+            dialog.findChild(app.QPlainTextEdit).setPlainText(text)
+            dialog.accept()
+
+        return _act
+
+    QTimer.singleShot(0, submit("   "))
+    add_btn.click()
+    assert [i.text for i in window._pinned.items] == ["first"]
+    assert "不能为空" in window.status_label.text()
+
+    QTimer.singleShot(0, submit("first"))
+    add_btn.click()
+    assert [i.text for i in window._pinned.items] == ["first"]
+    assert "已存在" in window.status_label.text()
+
+    QTimer.singleShot(0, submit("second"))
+    add_btn.click()
+    assert [i.text for i in window._pinned.items] == ["first", "second"]
+    assert not window._history.entries
+    assert (tmp_path / "SplitPaste" / "pinned.json").exists()
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+
+
+def test_ctrl_f_shortcut_expands_and_focuses_inline_search(window, monkeypatch):
+    activated = []
+    monkeypatch.setattr(win_input, "activate_window", lambda hwnd: activated.append(hwnd) or True)
+
+    window._shortcut_open_search()
+    assert window.search_widget.expanded is True
+    assert window._search_focus_active is True
+    assert len(activated) == 1
+
+    window.search_widget.line_edit.setText("needle")
+    window._shortcut_open_search()
+    assert window.search_widget.line_edit.selectedText() == "needle"
+
+    window._is_exiting = True
+    window.search_widget.clear_search(collapse=True)
+    window._shortcut_open_search()
+    assert window.search_widget.expanded is False
+
+
+def test_english_localization_covers_count_badge_and_group_headers(window):
+    window._config.language = "en_US"
+    window._config.text_limit = 4
+    window._apply_config_to_ui()
+    assert window.count_badge.text() == "0 items"
+
+    raw_entry = window.add_clipboard_text("12345")
+    normal_entry = window.add_clipboard_text("a,b")
+    window._pin_card(normal_entry.entry_id, 0)
+
+    _, pframe = window._pinned_frame
+    pinned_texts = [b.text() for b in pframe.findChildren(app.QPushButton)]
+    assert any("Pinned · 1 item" in t for t in pinned_texts)
+    assert "Use" in pinned_texts
+
+    _, normal_frame = window._group_frames[normal_entry.entry_id]
+    normal_texts = [b.text() for b in normal_frame.findChildren(app.QPushButton)]
+    assert any(t.startswith("Active · ") and "2 items" in t for t in normal_texts)
+
+    _, raw_frame = window._group_frames[raw_entry.entry_id]
+    raw_texts = [b.text() for b in raw_frame.findChildren(app.QPushButton)]
+    assert "View Raw" in raw_texts
+    assert "Use" in raw_texts
+
+
+

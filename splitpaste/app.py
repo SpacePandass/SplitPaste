@@ -32,7 +32,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QCursor, QDrag, QGuiApplication, QIcon, QPixmap, QTextDocument, QTextOption
+from PySide6.QtGui import QAction, QCursor, QDrag, QGuiApplication, QIcon, QKeySequence, QPixmap, QShortcut, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -74,7 +74,7 @@ from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
 from splitpaste.icons import app_icon, glyph
-from splitpaste.i18n import tr
+from splitpaste.i18n import format_count, tr
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
@@ -1015,6 +1015,9 @@ class SplitPasteWindow(QWidget):
         grip.setFixedSize(14, 14)
         footer_row.addWidget(grip, alignment=Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         body.addLayout(footer_row)
+        self._search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._search_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._search_shortcut.activated.connect(self._shortcut_open_search)
         self.warning_label = QLabel(self.root_container)
         self.warning_label.setObjectName("HintText")
         self.warning_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1103,6 +1106,7 @@ class SplitPasteWindow(QWidget):
                 self._no_items_hint.setText(tr("split_no_items", lang))
             self.search_widget.apply_language(lang)
             self._sync_search_width()
+            self._update_count_badge()
 
             self.read_btn.setToolTip(
                 f"读取当前剪贴板并加入历史 ({self._config.hotkey_split_clip})"
@@ -1226,15 +1230,53 @@ class SplitPasteWindow(QWidget):
         self._rebuild_history_view()
         self._set_status(f"已置顶 1 条记录（共 {len(self._pinned.items)} 条）")
 
+    def _add_pinned_item(self) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            return
+        if len(self._pinned.items) >= self._pinned.max_items:
+            self._set_status(f"置顶数量已达上限（最多 {self._pinned.max_items} 条）")
+            return
+        self._queue.cancel()
+        if self._queue.attention is not None:
+            self._set_status("请先核对已发送的条目，再新增置顶")
+            return
+        lang = self._config.language
+        text = self._prompt_card_text(
+            tr("add_pinned_title", lang),
+            tr("add_pinned_hint", lang),
+        )
+        if text is None:
+            return
+        if len(text) > self._config.text_limit:
+            self._set_status("置顶内容超长，未保存")
+            return
+        item, reason = self._pinned.add(text)
+        if item is None:
+            if reason == "empty":
+                self._set_status("置顶内容不能为空，未保存")
+            elif reason == "duplicate":
+                self._set_status("置顶区已存在相同内容，未保存")
+            elif reason == "limit":
+                self._set_status(f"置顶数量已达上限（最多 {self._pinned.max_items} 条）")
+            return
+        self._pinned.collapsed = False
+        self._save_pinned()
+        self._rebuild_history_view()
+        self._set_status(f"已新增 1 条置顶（共 {len(self._pinned.items)} 条）")
+
     def _remove_pinned_item(self, item_id: str) -> None:
         self._queue.cancel()
         if self._queue.attention is not None and self._queue.attention.key[0] == PINNED_ENTRY_ID:
             self._set_status("请先核对置顶区的待确认项，再删除")
             return
+        removed_idx = self._pinned.index_of(item_id)
         if self._pinned.remove(item_id):
-            if not self._pinned.items and self._active_entry_id == PINNED_ENTRY_ID:
-                self._active_entry_id = None
-                self._batch_start = 0
+            if self._active_entry_id == PINNED_ENTRY_ID:
+                if not self._pinned.items:
+                    self._active_entry_id = None
+                    self._batch_start = 0
+                elif removed_idx is not None and removed_idx < self._batch_start:
+                    self._batch_start = max(0, self._batch_start - 1)
             self._save_pinned()
             self._rebuild_history_view()
             self._set_status(f"已删除 1 条置顶，剩余 {len(self._pinned.items)} 条")
@@ -1384,8 +1426,9 @@ class SplitPasteWindow(QWidget):
                 if previous != self.current_split_options():
                     self._card_edits.clear()
                     self._history.reset_pasted()
-                    self._batch_start = 0
-                    self._next_target = None
+                    if self._active_entry_id != PINNED_ENTRY_ID:
+                        self._batch_start = 0
+                        self._next_target = None
                 if not self._config.persist_history:
                     self._storage_errors.discard("历史")
                 self._apply_config_to_ui()
@@ -1412,6 +1455,13 @@ class SplitPasteWindow(QWidget):
         self._apply_window_style()
         if self._settings_dialog is None:
             self._edge.pause(active)
+
+    def _shortcut_open_search(self) -> None:
+        if self._is_exiting or self._settings_dialog is not None:
+            return
+        self.search_widget.expand(focus=True)
+        if self.search_widget.line_edit.text():
+            self.search_widget.line_edit.selectAll()
 
     def _focus_search_input(self) -> None:
         self._set_search_focus_mode(True)
@@ -1885,6 +1935,7 @@ class SplitPasteWindow(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._hide_card_preview()
         self._sync_search_width()
         if hasattr(self, "custom_buttons") and self.custom_buttons:
             cols = self._delimiter_cols()
@@ -1937,8 +1988,9 @@ class SplitPasteWindow(QWidget):
             self._card_edits.clear()
         # Reset markers since item indices change when split rules change.
         self._history.reset_pasted()
-        self._batch_start = 0
-        self._next_target = None
+        if self._active_entry_id != PINNED_ENTRY_ID:
+            self._batch_start = 0
+            self._next_target = None
         self._rebuild_history_view()
         self._set_status("已更新拆分规则，超限文本保留原文")
 
@@ -2156,9 +2208,9 @@ class SplitPasteWindow(QWidget):
                 phdr = QHBoxLayout()
                 phdr.setContentsMargins(2, 0, 0, 0)
                 phdr.setSpacing(4)
-                pheader = f"{tr('pinned_header', lang)} · {len(self._pinned.items)} 项"
+                pheader = f"{tr('pinned_header', lang)} · {format_count(len(self._pinned.items), 'items', lang)}"
                 if self._active_entry_id == PINNED_ENTRY_ID:
-                    pheader = "当前 · " + pheader
+                    pheader = tr("current_prefix", lang) + pheader
                 ptoggle = QPushButton(pheader.replace("&", "&&"), pframe)
                 ptoggle.setIcon(glyph("right" if pinned_collapsed else "down", colors["active"]))
                 ptoggle.setIconSize(QSize(14, 14))
@@ -2166,14 +2218,23 @@ class SplitPasteWindow(QWidget):
                 ptoggle.setObjectName("GroupToggleBtn")
                 ptoggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 ptoggle.setCursor(Qt.CursorShape.PointingHandCursor)
-                ptoggle.setToolTip("点击折叠 / 展开置顶区（置顶项独立保存，清空历史不删除）")
+                ptoggle.setToolTip(tr("pinned_toggle_tip", lang))
                 ptoggle.clicked.connect(self._toggle_pinned_collapsed)
                 phdr.addWidget(ptoggle, stretch=1)
 
+                padd = QPushButton("＋", pframe)
+                padd.setObjectName("GroupToggleBtn")
+                padd.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                padd.setCursor(Qt.CursorShape.PointingHandCursor)
+                padd.setToolTip(tr("add_pinned_tip", lang))
+                padd.clicked.connect(lambda _c: self._add_pinned_item())
+                phdr.addWidget(padd)
+
                 if self._active_entry_id != PINNED_ENTRY_ID:
-                    puse = QPushButton("设为当前", pframe)
+                    puse = QPushButton(tr("set_current_btn", lang), pframe)
                     puse.setObjectName("GroupToggleBtn")
                     puse.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    puse.setCursor(Qt.CursorShape.PointingHandCursor)
                     puse.clicked.connect(lambda _c: self._select_batch(PINNED_ENTRY_ID))
                     phdr.addWidget(puse)
                 playout.addLayout(phdr)
@@ -2287,7 +2348,8 @@ class SplitPasteWindow(QWidget):
                 preview_raw = preview_raw[:15] + "…"
             time_part = f"{entry.created_at} · " if entry.created_at else ""
             rows = entry.grid_rows(opts)
-            summary = f"Excel · {len(rows)} 行 × {len(rows[0])} 列" if rows else f"{len(items)} 项"
+            lang = self._config.language
+            summary = f"Excel · {len(rows)} 行 × {len(rows[0])} 列" if rows else format_count(len(items), "items", lang)
             if entry.media:
                 if entry.media.image is not None:
                     if entry.ocr_status == "pending":
@@ -2311,7 +2373,7 @@ class SplitPasteWindow(QWidget):
                     summary = "Excel 超出网格限制 · " + summary
             header_text = time_part + summary
             if entry.entry_id == self._active_entry_id:
-                header_text = "当前 · " + header_text
+                header_text = tr("current_prefix", lang) + header_text
             if effective_collapsed:
                 header_text += f" · {preview_raw}"
 
@@ -2329,9 +2391,10 @@ class SplitPasteWindow(QWidget):
             if entry.entry_id != self._active_entry_id and any(
                 not entry.media or index > 0 for index in range(len(items))
             ):
-                use_btn = QPushButton("设为当前", group_frame)
+                use_btn = QPushButton(tr("set_current_btn", lang), group_frame)
                 use_btn.setObjectName("GroupToggleBtn")
                 use_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 use_btn.clicked.connect(lambda _, eid=entry.entry_id: self._select_batch(eid))
                 hdr_row.addWidget(use_btn)
 
@@ -2340,21 +2403,21 @@ class SplitPasteWindow(QWidget):
                 and entry.media.image is not None
                 and entry.ocr_status in ("", "error", "empty")
             ):
-                ocr_btn = QPushButton("识别文字" if not entry.ocr_status else "重试识别", group_frame)
+                ocr_btn = QPushButton(tr("ocr_btn" if not entry.ocr_status else "ocr_retry_btn", lang), group_frame)
                 ocr_btn.setObjectName("GroupToggleBtn")
                 ocr_btn.setFocusPolicy(Qt.NoFocus)
                 ocr_btn.setToolTip(entry.ocr_error or "仅识别此图片，关闭自动识别也可使用")
                 ocr_btn.clicked.connect(lambda _, eid=entry.entry_id: self._trigger_image_ocr(eid))
                 hdr_row.addWidget(ocr_btn)
             if entry.media and entry.ocr_text:
-                edit_btn = QPushButton("校改识别文字", group_frame)
+                edit_btn = QPushButton(tr("ocr_edit_btn", lang), group_frame)
                 edit_btn.setObjectName("GroupToggleBtn")
                 edit_btn.setFocusPolicy(Qt.NoFocus)
                 edit_btn.clicked.connect(lambda _, eid=entry.entry_id: self._edit_ocr_text(eid))
                 hdr_row.addWidget(edit_btn)
             elif entry.entry_id in self._raw_ids:
                 raw_source = entry.raw_text
-                view_btn = QPushButton("查看原文", group_frame)
+                view_btn = QPushButton(tr("view_raw_btn", lang), group_frame)
                 view_btn.setObjectName("GroupToggleBtn")
                 view_btn.setFocusPolicy(Qt.NoFocus)
                 view_btn.clicked.connect(lambda _, raw=raw_source: self._view_raw(raw))
@@ -2529,6 +2592,28 @@ class SplitPasteWindow(QWidget):
             box.exec()
             return box.clickedButton() == yes_btn
 
+    def _prompt_card_text(self, title: str, hint_text: str, initial: str = "") -> str | None:
+        dialog = self._make_panel_modal(title, 440, 270)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+        hint = QLabel(hint_text)
+        hint.setObjectName("HintText")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        viewer = QPlainTextEdit(initial, dialog)
+        layout.addWidget(viewer, stretch=1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self._style_dialog_buttons(buttons, "保存", "取消")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        viewer.setFocus()
+        with self._panel_modal(dialog):
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            return viewer.toPlainText()
+
     def _edit_card(self, entry_id: str, index: int) -> None:
         is_pinned = entry_id == PINNED_ENTRY_ID
         key = entry_id, index
@@ -2551,58 +2636,41 @@ class SplitPasteWindow(QWidget):
             self._set_status("请先核对已发送的条目，再编辑")
             return
         before = self._target_texts[key]
-        dialog = self._make_panel_modal("编辑置顶卡片（不会粘贴）" if is_pinned else "编辑卡片（不会粘贴）", 440, 270)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
-        hint = QLabel(
+        changed = self._prompt_card_text(
+            "编辑置顶卡片（不会粘贴）" if is_pinned else "编辑卡片（不会粘贴）",
             "修改将直接更新该条置顶记录并独立保存。"
             if is_pinned
-            else "仅修改这次会话的卡片，原文不变，不写入历史文件。"
+            else "仅修改这次会话的卡片，原文不变，不写入历史文件。",
+            before,
         )
-        hint.setObjectName("HintText")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        viewer = QPlainTextEdit(before, dialog)
-        layout.addWidget(viewer, stretch=1)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self._style_dialog_buttons(buttons, "保存", "取消")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        viewer.setFocus()
-        with self._panel_modal(dialog):
-            if dialog.exec() != QDialog.DialogCode.Accepted:
+        if changed is None or changed == before:
+            return
+        if len(changed) > max(len(before), self._config.text_limit):
+            self._set_status("编辑超长，未保存")
+            return
+        if is_pinned:
+            assert pinned_item is not None
+            ok, reason = self._pinned.update(pinned_item.item_id, changed)
+            if not ok:
+                if reason == "empty":
+                    self._set_status("置顶内容不能为空，未保存")
+                elif reason == "duplicate":
+                    self._set_status("置顶区已存在相同内容，未保存")
                 return
-            changed = viewer.toPlainText()
-            if changed == before:
-                return
-            if len(changed) > max(len(before), self._config.text_limit):
-                self._set_status("编辑超长，未保存")
-                return
-            if is_pinned:
-                assert pinned_item is not None
-                ok, reason = self._pinned.update(pinned_item.item_id, changed)
-                if not ok:
-                    if reason == "empty":
-                        self._set_status("置顶内容不能为空，未保存")
-                    elif reason == "duplicate":
-                        self._set_status("置顶区已存在相同内容，未保存")
-                    return
-                if self._active_entry_id == PINNED_ENTRY_ID:
-                    self._batch_start = min(self._batch_start, index)
-                self._save_pinned()
-                self._rebuild_history_view()
-                self._set_status("置顶卡片已更新，未发送")
-                return
-            if self._history.get(entry_id) is not entry:
-                return
-            self._card_edits.setdefault(entry_id, {})[index] = changed
-            entry.pasted_indices.discard(index)
-            if entry_id == self._active_entry_id:
+            if self._active_entry_id == PINNED_ENTRY_ID:
                 self._batch_start = min(self._batch_start, index)
+            self._save_pinned()
             self._rebuild_history_view()
-            self._set_status("卡片已编辑，未发送")
+            self._set_status("置顶卡片已更新，未发送")
+            return
+        if self._history.get(entry_id) is not entry:
+            return
+        self._card_edits.setdefault(entry_id, {})[index] = changed
+        entry.pasted_indices.discard(index)
+        if entry_id == self._active_entry_id:
+            self._batch_start = min(self._batch_start, index)
+        self._rebuild_history_view()
+        self._set_status("卡片已编辑，未发送")
 
     def _search_history(self) -> None:
         if self._is_exiting or self._settings_dialog is not None:
@@ -2860,7 +2928,7 @@ class SplitPasteWindow(QWidget):
                          for entry in self._history.entries)
         done_items += sum(0 <= i < len(self._pinned.items) for i in self._pinned.pasted_indices)
         if not total_items:
-            self.count_badge.setText(f"{num_entries}条")
+            self.count_badge.setText(format_count(num_entries, "badge", self._config.language))
         else:
             count = f"{done_items}/{total_items}" if total_items < 1000 else f"{done_items * 100 // total_items}%"
             self.count_badge.setText(count)
