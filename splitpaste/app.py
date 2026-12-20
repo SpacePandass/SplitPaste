@@ -1445,6 +1445,7 @@ class SplitPasteWindow(QWidget):
             dialog.deleteLater()
             self._apply_window_style()
             self._edge.pause(False)
+            QTimer.singleShot(0, self._reassert_window_z_order)
 
     # --- Win32 non-activating window & global hotkey hooks ---
 
@@ -1481,6 +1482,15 @@ class SplitPasteWindow(QWidget):
     def _sync_search_width(self) -> None:
         if hasattr(self, "search_widget"):
             self.search_widget.set_expanded_width(min(220, max(144, self.width() - 120)))
+
+    def _reassert_window_z_order(self) -> None:
+        """Restore panel Z-order after a modal dialog closes and Windows finishes activation handoff."""
+        if self._is_exiting or self._settings_dialog is not None or not self.isVisible():
+            return
+        if self._config.always_on_top or self._tray_revealing:
+            self._apply_window_style(force=True)
+        else:
+            win_input.raise_window_without_activating(int(self.winId()))
 
     def _apply_window_style(self, *, force=False) -> None:
         pinned = self._config.always_on_top
@@ -2532,6 +2542,7 @@ class SplitPasteWindow(QWidget):
             dialog.deleteLater()
             self._apply_window_style()
             self._edge.pause(False)
+            QTimer.singleShot(0, self._reassert_window_z_order)
 
     def _make_panel_modal(self, title: str, width: int, height: int) -> QDialog:
         dialog = QDialog()

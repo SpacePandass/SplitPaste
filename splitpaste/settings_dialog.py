@@ -132,9 +132,14 @@ class ShortcutEdit(QLineEdit):
 class CheckIndicatorDelegate(QStyledItemDelegate):
     """Paint the same crisp vector tick on checkable QListWidget items."""
 
+    @staticmethod
+    def _is_checked(index) -> bool:
+        value = index.data(Qt.ItemDataRole.CheckStateRole)
+        return value in (Qt.CheckState.Checked, Qt.CheckState.Checked.value)
+
     def paint(self, painter, option, index) -> None:
         super().paint(painter, option, index)
-        if index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked:
+        if self._is_checked(index):
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
             widget = opt.widget
@@ -144,6 +149,37 @@ class CheckIndicatorDelegate(QStyledItemDelegate):
                 tick = getattr(widget.window(), "tick", None)
                 if tick is not None:
                     tick.paint(painter, rect)
+
+
+class DelimiterChipDelegate(CheckIndicatorDelegate):
+    """Render custom delimiters as compact, easy-to-click rounded chips."""
+
+    def sizeHint(self, option, index) -> QSize:
+        base = super().sizeHint(option, index)
+        return QSize(max(52, base.width() + 14), max(28, base.height() + 6))
+
+    def paint(self, painter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = opt.widget
+        colors = getattr(widget.window(), "_theme_colors", None) if widget is not None else None
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        if colors is not None:
+            from PySide6.QtGui import QColor, QPalette, QPen
+
+            fill = QColor(colors["tint"] if selected else (colors["hover"] if hovered else colors["canvas"]))
+            edge = QColor(colors["accent"] if selected else (colors["outline"] if hovered else colors["edge"]))
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setBrush(fill)
+            painter.setPen(QPen(edge, 1.0))
+            painter.drawRoundedRect(QRectF(opt.rect).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+            painter.restore()
+            if selected:
+                opt.palette.setColor(QPalette.ColorRole.Text, QColor(colors["active"]))
+            opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_MouseOver)
+        super().paint(painter, opt, index)
 
 
 class ThemeCheckBox(QCheckBox):
@@ -365,9 +401,16 @@ class SettingsDialog(QDialog):
         self.chk_literal = ThemeCheckBox("完整匹配（取消勾选可逐字符批量添加）")
         form_split.addRow("", self.chk_literal)
         self.delimiter_list = QListWidget()
-        self.delimiter_list.setItemDelegate(CheckIndicatorDelegate(self.delimiter_list))
-        self.delimiter_list.setFixedHeight(78)
-        self.delimiter_list.setToolTip("勾选启用，取消勾选停用。选中某一行可删除。")
+        self.delimiter_list.setObjectName("DelimiterChipList")
+        self.delimiter_list.setFlow(QListWidget.Flow.LeftToRight)
+        self.delimiter_list.setWrapping(True)
+        self.delimiter_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.delimiter_list.setMovement(QListWidget.Movement.Static)
+        self.delimiter_list.setSpacing(5)
+        self.delimiter_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.delimiter_list.setItemDelegate(DelimiterChipDelegate(self.delimiter_list))
+        self.delimiter_list.setFixedHeight(86)
+        self.delimiter_list.setToolTip("勾选启用，取消勾选停用；选中某一项可删除。")
         form_split.addRow("已配置：", self.delimiter_list)
 
         self.text_limit_spin = ThemeSpinBox()
@@ -1267,6 +1310,7 @@ class SettingsDialog(QDialog):
             self.enable_custom_btn.setEnabled(not is_custom)
             self.enable_custom_btn.setText('已启用自定义' if is_custom else '启用自定义')
         colors = palette(theme, appearance)
+        self._theme_colors = colors
         self.tick = glyph("check", colors["on"])
         self.down = glyph("down", colors["muted"])
         self.up = glyph("up", colors["muted"])

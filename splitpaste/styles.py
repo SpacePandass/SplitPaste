@@ -247,6 +247,10 @@ QPushButton#ItemCard[state="next"]:pressed { background: $hover; color: $ink; }
 QPushButton#SecondaryActionBtn:disabled { background: $canvas; color: $muted; border: 1px dashed $edge; }
 QListWidget, QTextBrowser { background: $panel; color: $ink; border: 1px solid $edge; }
 QListWidget::item:selected { background: $tint; color: $active; }
+QListWidget#DelimiterChipList { padding: 4px 6px; }
+QListWidget#DelimiterChipList::item { background: transparent; color: $ink; border: none; padding: 0 5px; }
+QListWidget#DelimiterChipList::item:hover { background: transparent; }
+QListWidget#DelimiterChipList::item:selected { background: transparent; color: $active; }
 """)
 
 _ISLAND_RULES = Template("""

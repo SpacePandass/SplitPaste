@@ -19,6 +19,7 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
 
+HWND_TOP = 0
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 SWP_NOSIZE = 0x0001
@@ -333,14 +334,13 @@ def apply_no_activate_style(
     else:
         ex_style &= ~WS_EX_TOOLWINDOW
         ex_style |= WS_EX_APPWINDOW
-    ex_style &= ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)
-    if always_on_top:
-        ex_style |= WS_EX_TOPMOST
+    ex_style &= ~WS_EX_NOACTIVATE
     if no_activate is None:
         no_activate = always_on_top
     if no_activate:
         ex_style |= WS_EX_NOACTIVATE
 
+    # Never modify WS_EX_TOPMOST via SetWindowLongPtr; SetWindowPos manages it and Z-order together.
     _SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style)
     insert_after = HWND_TOPMOST if always_on_top else HWND_NOTOPMOST
     user32.SetWindowPos(
@@ -351,6 +351,21 @@ def apply_no_activate_style(
         0,
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+
+
+def raise_window_without_activating(hwnd: int) -> None:
+    """Bring a non-topmost window to the top of normal windows without stealing focus."""
+    if not IS_WINDOWS or not hwnd:
+        return
+    user32.SetWindowPos(
+        hwnd,
+        HWND_TOP,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
     )
 
 

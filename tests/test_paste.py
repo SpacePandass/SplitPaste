@@ -845,9 +845,10 @@ sys.exit(app.run())
 @pytest.mark.skipif(not win_input.IS_WINDOWS, reason="Win32 styles")
 def test_unpin_allows_taskbar_activation(window, monkeypatch):
     styles = {win_input.GWL_STYLE: 0, win_input.GWL_EXSTYLE: 0}
+    user32 = Mock()
     monkeypatch.setattr(win_input, "_GetWindowLongPtr", lambda hwnd, key: styles[key])
     monkeypatch.setattr(win_input, "_SetWindowLongPtr", lambda hwnd, key, value: styles.update({key: value}))
-    monkeypatch.setattr(win_input, "user32", Mock())
+    monkeypatch.setattr(win_input, "user32", user32)
     for pinned in (True, False, True):
         window._on_toggle_pin(pinned)
         assert styles[win_input.GWL_STYLE] & win_input.WS_MINIMIZEBOX
@@ -855,7 +856,9 @@ def test_unpin_allows_taskbar_activation(window, monkeypatch):
         assert ex & win_input.WS_EX_TOOLWINDOW
         assert not (ex & win_input.WS_EX_APPWINDOW)
         assert bool(ex & win_input.WS_EX_NOACTIVATE) == pinned
-        assert bool(ex & win_input.WS_EX_TOPMOST) == pinned
+        assert not (ex & win_input.WS_EX_TOPMOST)
+        expected_after = win_input.HWND_TOPMOST if pinned else win_input.HWND_NOTOPMOST
+        assert user32.SetWindowPos.call_args.args[1] == expected_after
 
 
 def test_hide_without_tray_keeps_window_visible(window, monkeypatch):
@@ -934,6 +937,36 @@ def test_open_settings_cancels_tray_raise_without_covering_dialog(window, monkey
     window.open_settings()
     assert seen == [(False, False), 0]
     assert style.call_args.kwargs["always_on_top"] is True
+
+
+def test_closing_settings_reasserts_z_order_for_pinned_and_unpinned(window, qt, monkeypatch):
+    from PySide6.QtCore import QTimer
+
+    style = Mock()
+    raise_normal = Mock()
+    monkeypatch.setattr(app, "apply_no_activate_style", style)
+    monkeypatch.setattr(win_input, "raise_window_without_activating", raise_normal)
+    window.show()
+
+    # Case 1: always_on_top=True -> reasserts topmost after modal dialog teardown
+    window._config.always_on_top = True
+    QTimer.singleShot(0, lambda: window._settings_dialog.accept())
+    window.open_settings()
+    style.reset_mock()
+    raise_normal.reset_mock()
+    qt.processEvents()
+    assert style.called
+    assert style.call_args.kwargs["always_on_top"] is True
+    raise_normal.assert_not_called()
+
+    # Case 2: always_on_top=False -> raises above normal windows without activating
+    window._config.always_on_top = False
+    QTimer.singleShot(0, lambda: window._settings_dialog.accept())
+    window.open_settings()
+    style.reset_mock()
+    raise_normal.reset_mock()
+    qt.processEvents()
+    raise_normal.assert_called_once_with(int(window.winId()))
 
 
 def test_hide_cancels_pending_tray_raise(window, monkeypatch):
@@ -1020,6 +1053,25 @@ def test_multiple_delimiters_editor_toggle_and_remove(window, qt, tmp_path):
     assert list(window._target_texts.values()) == ["a", "b|c", "d", "e", "f"]
     save_config(window._config)
     assert load_config().delimiter_states() == {"|": False, "||": True, "-->": True, "、": True, "/": True}
+    dialog.deleteLater()
+
+
+def test_delimiter_list_uses_wrapped_horizontal_chips(window, qt):
+    from PySide6.QtWidgets import QListWidget
+    from splitpaste.settings_dialog import CheckIndicatorDelegate, DelimiterChipDelegate
+
+    dialog = app.SettingsDialog(window._config)
+    lst = dialog.delimiter_list
+    assert lst.flow() == QListWidget.Flow.LeftToRight
+    assert lst.isWrapping() is True
+    assert lst.resizeMode() == QListWidget.ResizeMode.Adjust
+    assert lst.movement() == QListWidget.Movement.Static
+    assert isinstance(lst.itemDelegate(), DelimiterChipDelegate)
+
+    dialog._append_delimiter("、", True)
+    dialog._append_delimiter("/", False)
+    assert CheckIndicatorDelegate._is_checked(lst.model().index(0, 0)) is True
+    assert CheckIndicatorDelegate._is_checked(lst.model().index(1, 0)) is False
     dialog.deleteLater()
 
 
