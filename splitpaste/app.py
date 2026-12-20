@@ -74,7 +74,7 @@ from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
 from splitpaste.icons import app_icon, glyph
-from splitpaste.i18n import format_count, tr
+from splitpaste.i18n import format_count, format_search_count, tr
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
@@ -648,6 +648,7 @@ class SplitPasteWindow(QWidget):
         self._no_match_hint: QLabel | None = None
         self._no_items_hint: QLabel | None = None
         self._search_query = ""
+        self._search_match_count = 0
         self._search_focus_active = False
         self._special_card_keys: set[TargetKey] = set()
         self._next_target: TargetKey | None = None
@@ -1507,6 +1508,9 @@ class SplitPasteWindow(QWidget):
 
     def hideEvent(self, event) -> None:  # type: ignore[override]
         self._hide_card_preview()
+        if self._search_focus_active:
+            self.search_widget.clear_focus()
+            self._set_search_focus_mode(False)
         super().hideEvent(event)
 
     def moveEvent(self, event) -> None:  # type: ignore[override]
@@ -2066,6 +2070,7 @@ class SplitPasteWindow(QWidget):
         colors = palette(self._config.theme, main_appearance)
         appearance_key = astuple(main_appearance) if main_appearance is not None else None
         self._prune_ocr_jobs()
+        self._search_match_count = 0
         self._raw_ids = set()
         self._flat_targets.clear()
         self._target_texts.clear()
@@ -2136,26 +2141,32 @@ class SplitPasteWindow(QWidget):
         self._next_target = self._find_first_unpasted()
 
         query = self._search_query.casefold().strip()
+        terms = tuple(query.split())
+
+        def _matches(text: str) -> bool:
+            haystack = text.casefold()
+            return all(term in haystack for term in terms)
+
         if has_pinned:
             visible_pinned_indices = (
-                [idx for idx, pitem in enumerate(self._pinned.items) if query in pitem.text.casefold()]
-                if query
+                [idx for idx, pitem in enumerate(self._pinned.items) if _matches(pitem.text)]
+                if terms
                 else list(range(len(self._pinned.items)))
             )
-            pinned_collapsed = False if query else self._pinned.collapsed
+            pinned_collapsed = False if terms else self._pinned.collapsed
         else:
             visible_pinned_indices = []
             pinned_collapsed = False
 
         visible_entries: list[tuple[HistoryEntry, list[str], list[int], bool]] = []
         for entry, items in entry_items_list:
-            if not query:
+            if not terms:
                 visible_entries.append((entry, items, list(range(len(items))), entry.collapsed))
                 continue
-            matched_indices = [idx for idx, text in enumerate(items) if query in text.casefold()]
+            matched_indices = [idx for idx, text in enumerate(items) if _matches(text)]
             media_paths = entry.media.paths if entry.media else ()
             group_match = any(
-                query in s[:32768].casefold()
+                _matches(s[:32768])
                 for s in (entry.raw_text, entry.ocr_text, *media_paths)
             )
             if not matched_indices and not group_match:
@@ -2166,6 +2177,12 @@ class SplitPasteWindow(QWidget):
                 continue
             visible_indices = matched_indices if matched_indices else list(range(len(items)))
             visible_entries.append((entry, items, visible_indices, False))
+
+        if terms:
+            self._search_match_count = len(visible_pinned_indices) + sum(
+                len(visible_indices) if visible_indices else 1
+                for _, _, visible_indices, _ in visible_entries
+            )
 
         has_any_visible = bool(visible_pinned_indices) or bool(visible_entries)
         self._set_hint_label("_no_match_hint", tr("search_no_match", self._config.language) if (query and not has_any_visible) else None)
@@ -2935,6 +2952,11 @@ class SplitPasteWindow(QWidget):
     def _update_count_badge(self) -> None:
         num_entries = len(self._history.entries)
         total_items = len(self._flat_targets)
+        if self._search_query.strip() and (num_entries or self._pinned.items):
+            badge, tip = format_search_count(self._search_match_count, total_items, self._config.language)
+            self.count_badge.setText(badge)
+            self.count_badge.setToolTip(tip)
+            return
         done_items = sum(sum(0 <= i < self._entry_counts.get(entry.entry_id, 0) for i in entry.pasted_indices)
                          for entry in self._history.entries)
         done_items += sum(0 <= i < len(self._pinned.items) for i in self._pinned.pasted_indices)

@@ -124,3 +124,11 @@ def format_count(count: int, kind: str = "items", language: str = "zh_CN") -> st
     if language == "en_US":
         return f"{count} item" if count == 1 else f"{count} items"
     return f"{count}条" if kind == "badge" else f"{count} 项"
+
+
+def format_search_count(matched: int, total: int, language: str = "zh_CN") -> tuple[str, str]:
+    """Format localized (badge, tooltip) labels for active inline search results."""
+    if language == "en_US":
+        noun = "item" if total == 1 else "items"
+        return f"{matched} found", f"Filtered: {matched} of {total} {noun}"
+    return f"匹配 {matched}", f"筛选结果：{matched} 项（共 {total} 项）"

@@ -2127,4 +2127,56 @@ def test_english_localization_covers_count_badge_and_group_headers(window):
     assert "Use" in raw_texts
 
 
+def test_inline_search_multi_keyword_and_localized_match_count_badge(window):
+    entry = window.add_clipboard_text("Order #1024 - Alice Smith, Order #2048 - Bob Chen, Invoice 1024 - Carol")
+    assert entry is not None
+    window._pinned.add("VIP Alice 1024")
+    window._rebuild_history_view()
+    assert window.count_badge.text() == "0/4"
+
+    # Space-separated keywords match regardless of token order across pinned and history cards.
+    window.search_widget.line_edit.setText("1024 alice")
+    assert set(window._card_buttons.keys()) == {(app.PINNED_ENTRY_ID, 0), (entry.entry_id, 0)}
+    assert window.count_badge.text() == "匹配 2"
+    assert "2 项" in window.count_badge.toolTip() and "4 项" in window.count_badge.toolTip()
+
+    # English locale updates the filtered badge and tooltip.
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+    assert window.count_badge.text() == "2 found"
+    assert window.count_badge.toolTip() == "Filtered: 2 of 4 items"
+
+    # Group-level multi-keyword match finds a batch whose raw text contains all tokens across cards.
+    window.search_widget.line_edit.setText("alice 2048")
+    assert set(window._card_buttons.keys()) == {(entry.entry_id, 0), (entry.entry_id, 1), (entry.entry_id, 2)}
+    assert window.count_badge.text() == "3 found"
+
+    # Non-matching multi-keyword query reports 0 found.
+    window.search_widget.line_edit.setText("alice 9999")
+    assert not window._card_buttons
+    assert window.count_badge.text() == "0 found"
+
+    # Clearing search restores the normal done/total progress badge.
+    window.search_widget.clear_search(collapse=True)
+    assert window.count_badge.text() == "0/4"
+
+
+def test_hide_event_clears_search_focus_mode(window, qt, monkeypatch):
+    pause_calls = []
+    monkeypatch.setattr(window._edge, "pause", lambda paused: pause_calls.append(paused))
+    monkeypatch.setattr(win_input, "activate_window", lambda _hwnd: True)
+    window.show()
+    qt.processEvents()
+
+    window._shortcut_open_search()
+    assert window._search_focus_active is True
+    assert pause_calls[-1] is True
+
+    window.hide()
+    qt.processEvents()
+    assert window._search_focus_active is False
+    assert pause_calls[-1] is False
+
+
+
 
