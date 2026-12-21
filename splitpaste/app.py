@@ -195,10 +195,11 @@ class CardPreviewPopup(QFrame):
 
 
 class ItemCardButton(QPushButton):
-    """Clickable item card that supports left-click paste and right-click toggle."""
+    """Clickable item card that supports left-click paste, Ctrl+click copy, and right-click toggle."""
 
     right_clicked = Signal(str, int)
     edit_requested = Signal(str, int)
+    copy_requested = Signal(str, int)
     hover_entered = Signal(object)
     hover_left = Signal(object)
 
@@ -214,6 +215,7 @@ class ItemCardButton(QPushButton):
         thumbnail: QPixmap | None = None,
         *,
         editable: bool = False,
+        language: str = "zh_CN",
     ) -> None:
         super().__init__(parent)
         self.entry_id = entry_id
@@ -232,9 +234,9 @@ class ItemCardButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        hint = "左键粘贴 · 右键标记处理 · ✓ 不保证目标已录入"
+        hint = tr("card_tip", language)
         if editable:
-            hint += " \u00b7 Alt+\u5355\u51fb\u7f16\u8f91\uff08\u4e0d\u4f1a\u7c98\u8d34\uff09"
+            hint += tr("card_tip_edit_suffix", language)
         self.setToolTip(hint + "\n" + text[:500] + ("…" if len(text) > 500 else ""))
         if thumbnail is not None:
             self._icons = dict.fromkeys(icons, QIcon(thumbnail))
@@ -295,11 +297,16 @@ class ItemCardButton(QPushButton):
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         self.hover_left.emit(self)
-        if (self._editable and event.button() == Qt.MouseButton.LeftButton
-                and event.modifiers() & Qt.KeyboardModifier.AltModifier):
-            event.accept()
-            self.edit_requested.emit(self.entry_id, self.index)
-            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            mods = event.modifiers()
+            if self._editable and (mods & Qt.KeyboardModifier.AltModifier):
+                event.accept()
+                self.edit_requested.emit(self.entry_id, self.index)
+                return
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                event.accept()
+                self.copy_requested.emit(self.entry_id, self.index)
+                return
         if event.button() == Qt.MouseButton.RightButton:
             self.right_clicked.emit(self.entry_id, self.index)
             event.accept()
@@ -2289,9 +2296,10 @@ class SplitPasteWindow(QWidget):
 
                         card = ItemCardButton(
                             PINNED_ENTRY_ID, idx, pitem.text, state, self._card_icons,
-                            row_widget, editable=True,
+                            row_widget, editable=True, language=lang,
                         )
                         card.edit_requested.connect(self._edit_card)
+                        card.copy_requested.connect(self.copy_target)
                         card.clicked.connect(lambda _c, i=idx: self.paste_target(PINNED_ENTRY_ID, i))
                         card.right_clicked.connect(self._toggle_item_pasted)
                         card.hover_entered.connect(self._on_card_hover_entered)
@@ -2486,8 +2494,9 @@ class SplitPasteWindow(QWidget):
                     pinnable = (not entry.media or idx > 0) and not entry.excel and entry_id not in self._raw_ids and bool(item_text and not item_text.isspace())
                     card = ItemCardButton(entry_id, idx, item_text, state, self._card_icons,
                                           group_frame, card_media, thumbnail,
-                                          editable=editable)
+                                          editable=editable, language=lang)
                     card.edit_requested.connect(self._edit_card)
+                    card.copy_requested.connect(self.copy_target)
                     card.clicked.connect(
                         lambda _c, eid=entry.entry_id, i=idx: self.paste_target(eid, i)
                     )
@@ -3004,6 +3013,53 @@ class SplitPasteWindow(QWidget):
             self._set_status("Excel 目标窗口已失效，未写入")
             return
         self._set_status(excel.paste_cells(rows, preview.hwnd, expected=preview))
+
+    def copy_target(self, entry_id: str, item_index: int) -> bool:
+        """Copy a card's content to the clipboard without sending paste/post keys or marking done."""
+        lang = self._config.language
+        if self._is_exiting or self._settings_dialog is not None:
+            return False
+        if self._queue.jobs or self._queue.attention is not None:
+            self._set_status(tr("copy_busy", lang))
+            return False
+        key = (entry_id, item_index)
+        text = self._target_texts.get(key)
+        is_pinned = entry_id == PINNED_ENTRY_ID
+        if is_pinned:
+            if text is None or not (0 <= item_index < len(self._pinned.items)):
+                return False
+            entry = None
+        else:
+            entry = self._history.get(entry_id)
+            if text is None or entry is None:
+                return False
+        item_media = entry.media if (entry is not None and entry.media and item_index == 0) else None
+        if not item_media and not text:
+            self._set_status(tr("copy_empty", lang))
+            return False
+        self._cancel_excel()
+        if item_media:
+            try:
+                mime = item_media.to_mime()
+            except OSError:
+                self._set_status(tr("copy_media_missing", lang))
+                return False
+        else:
+            mime = QMimeData()
+            mime.setText(text)
+        clipboard = QApplication.clipboard()
+        self._queue.writing = True
+        try:
+            win_input.mark_private_clipboard(mime)
+            clipboard.setMimeData(mime)
+            self._queue.internal_sequence = clipboard_sequence()
+        finally:
+            self._queue.writing = False
+        if not clipboard.ownsClipboard() or (not item_media and clipboard.text() != text):
+            self._set_status(tr("copy_failed", lang))
+            return False
+        self._set_status(tr("copy_success", lang))
+        return True
 
     def paste_target(self, entry_id: str, item_index: int) -> None:
         if self._queue.attention is not None:

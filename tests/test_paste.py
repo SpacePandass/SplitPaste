@@ -2178,5 +2178,101 @@ def test_hide_event_clears_search_focus_mode(window, qt, monkeypatch):
     assert pause_calls[-1] is False
 
 
+def test_ctrl_click_card_copies_without_pasting_or_marking_done(window, monkeypatch):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    entry = window.add_clipboard_text("alpha,beta")
+    window._pin_card(entry.entry_id, 1)
+    # Even with no external foreground window, copy-only should succeed.
+    monkeypatch.setattr(app, "foreground_window", lambda: 0)
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 0)
+    window._config.auto_listen = True
+
+    card = window._card_buttons[(entry.entry_id, 0)]
+    assert "Ctrl+单击仅复制" in card.toolTip()
+
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(5, 5),
+        QPointF(5, 5),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ControlModifier,
+    )
+    card.mousePressEvent(press)
+
+    clipboard = app.QApplication.clipboard()
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == "alpha"
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b"\0" * 4
+    assert window._queue.internal_sequence == 55
+    assert not window._queue.jobs
+    assert not entry.pasted_indices
+    assert window._batch_start == 0
+    win_input.send_paste.assert_not_called()
+    win_input.send_post_key.assert_not_called()
+    assert "已复制到剪贴板" in window.status_label.text()
+
+    # Auto-listen ignores the internal clipboard change triggered by copy_target.
+    window._on_clipboard_changed()
+    assert len(window._history.entries) == 1
+
+    # Ctrl+Click on a pinned card also copies without pasting or marking done.
+    pinned_card = window._card_buttons[(app.PINNED_ENTRY_ID, 0)]
+    pinned_card.mousePressEvent(press)
+    assert clipboard.setMimeData.call_count == 2
+    assert clipboard.setMimeData.call_args.args[0].text() == "beta"
+    assert not window._pinned.pasted_indices
+    win_input.send_paste.assert_not_called()
+
+
+def test_copy_target_guards_empty_busy_write_failure_and_english_i18n(window, monkeypatch):
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+
+    entry = window.add_clipboard_text("A\t\tC")
+    card = window._card_buttons[(entry.entry_id, 0)]
+    assert "Ctrl+Click to copy only" in card.toolTip()
+
+    # Empty item is not written to clipboard.
+    assert window.copy_target(entry.entry_id, 1) is False
+    assert window.status_label.text() == "Empty item cannot be copied"
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+
+    # Successful copy reports localized status.
+    assert window.copy_target(entry.entry_id, 0) is True
+    assert window.status_label.text() == "Copied to clipboard (not pasted)"
+
+    # Clipboard ownership failure reports error.
+    clipboard = app.QApplication.clipboard()
+    clipboard.ownsClipboard.return_value = False
+    assert window.copy_target(entry.entry_id, 2) is False
+    assert window.status_label.text() == "Failed to write to clipboard"
+    clipboard.ownsClipboard.return_value = True
+
+    # Active paste queue blocks copy_target so clipboard is not corrupted mid-paste.
+    window.paste_next_item()
+    assert window._queue.jobs
+    calls_before = clipboard.setMimeData.call_count
+    assert window.copy_target(entry.entry_id, 2) is False
+    assert clipboard.setMimeData.call_count == calls_before
+    assert window.status_label.text() == "Finish or stop the current paste queue before copying"
+
+
+def test_copy_target_handles_missing_media_file(window):
+    from splitpaste.media import Media
+
+    missing = Media(paths=("C:/nonexistent-splitpaste-file.txt",))
+    entry = window.add_clipboard_text(missing.label, media=missing)
+    assert entry is not None
+
+    assert window.copy_target(entry.entry_id, 0) is False
+    assert "无法访问" in window.status_label.text()
+    app.QApplication.clipboard().setMimeData.assert_not_called()
+
+
+
 
 
