@@ -74,7 +74,7 @@ from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
 from splitpaste.icons import app_icon, glyph
-from splitpaste.i18n import format_count, format_search_count, tr
+from splitpaste.i18n import format_copy_pinned_status, format_count, format_search_count, tr
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
@@ -310,6 +310,22 @@ class ItemCardButton(QPushButton):
         if event.button() == Qt.MouseButton.RightButton:
             self.right_clicked.emit(self.entry_id, self.index)
             event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class _GroupToggleButton(QPushButton):
+    """Group header button: left-click toggles collapse, Ctrl+click copies group content."""
+
+    copy_requested = Signal()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        ):
+            event.accept()
+            self.copy_requested.emit()
             return
         super().mousePressEvent(event)
 
@@ -2245,7 +2261,7 @@ class SplitPasteWindow(QWidget):
                 pheader = f"{tr('pinned_header', lang)} · {format_count(len(self._pinned.items), 'items', lang)}"
                 if self._active_entry_id == PINNED_ENTRY_ID:
                     pheader = tr("current_prefix", lang) + pheader
-                ptoggle = QPushButton(pheader.replace("&", "&&"), pframe)
+                ptoggle = _GroupToggleButton(pheader.replace("&", "&&"), pframe)
                 ptoggle.setIcon(glyph("right" if pinned_collapsed else "down", colors["active"]))
                 ptoggle.setIconSize(QSize(14, 14))
                 ptoggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -2253,6 +2269,7 @@ class SplitPasteWindow(QWidget):
                 ptoggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 ptoggle.setCursor(Qt.CursorShape.PointingHandCursor)
                 ptoggle.setToolTip(tr("pinned_toggle_tip", lang))
+                ptoggle.copy_requested.connect(lambda: self.copy_group(PINNED_ENTRY_ID))
                 ptoggle.clicked.connect(self._toggle_pinned_collapsed)
                 phdr.addWidget(ptoggle, stretch=1)
 
@@ -2412,14 +2429,15 @@ class SplitPasteWindow(QWidget):
             if effective_collapsed:
                 header_text += f" · {preview_raw}"
 
-            toggle_btn = QPushButton(header_text.replace("&", "&&"), group_frame)
+            toggle_btn = _GroupToggleButton(header_text.replace("&", "&&"), group_frame)
             toggle_btn.setIcon(glyph("right" if effective_collapsed else "down", colors["muted"]))
             toggle_btn.setIconSize(QSize(14, 14))
             toggle_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             toggle_btn.setObjectName("GroupToggleBtn")
             toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            toggle_btn.setToolTip("点击折叠 / 展开此条历史记录")
+            toggle_btn.setToolTip(tr("group_toggle_tip", lang))
+            toggle_btn.copy_requested.connect(lambda eid=entry.entry_id: self.copy_group(eid))
             toggle_btn.clicked.connect(lambda _c, eid=entry.entry_id: self._toggle_group_collapsed(eid))
             hdr_row.addWidget(toggle_btn, stretch=1)
 
@@ -3014,6 +3032,63 @@ class SplitPasteWindow(QWidget):
             return
         self._set_status(excel.paste_cells(rows, preview.hwnd, expected=preview))
 
+    def _write_clipboard_payload(self, *, text: str = "", media: Media | None = None) -> bool:
+        """Write *text* or *media* privately to clipboard without triggering auto-listen recapture."""
+        lang = self._config.language
+        self._cancel_excel()
+        if media is not None:
+            try:
+                mime = media.to_mime()
+            except OSError:
+                self._set_status(tr("copy_media_missing", lang))
+                return False
+        else:
+            mime = QMimeData()
+            mime.setText(text)
+        clipboard = QApplication.clipboard()
+        self._queue.writing = True
+        try:
+            win_input.mark_private_clipboard(mime)
+            clipboard.setMimeData(mime)
+            self._queue.internal_sequence = clipboard_sequence()
+        finally:
+            self._queue.writing = False
+        if not clipboard.ownsClipboard() or (media is None and clipboard.text() != text):
+            self._set_status(tr("copy_failed", lang))
+            return False
+        return True
+
+    def copy_group(self, entry_id: str) -> bool:
+        """Copy a history group's original content (or all pinned items) without pasting."""
+        lang = self._config.language
+        if self._is_exiting or self._settings_dialog is not None:
+            return False
+        if self._queue.jobs or self._queue.attention is not None:
+            self._set_status(tr("copy_busy", lang))
+            return False
+        if entry_id == PINNED_ENTRY_ID:
+            if not self._pinned.items:
+                return False
+            joined = "\n".join(item.text for item in self._pinned.items)
+            if not self._write_clipboard_payload(text=joined):
+                return False
+            self._set_status(format_copy_pinned_status(len(self._pinned.items), lang))
+            return True
+        entry = self._history.get(entry_id)
+        if entry is None:
+            return False
+        if entry.media is not None:
+            if not self._write_clipboard_payload(media=entry.media):
+                return False
+        else:
+            if not entry.raw_text:
+                self._set_status(tr("copy_empty", lang))
+                return False
+            if not self._write_clipboard_payload(text=entry.raw_text):
+                return False
+        self._set_status(tr("copy_group_success", lang))
+        return True
+
     def copy_target(self, entry_id: str, item_index: int) -> bool:
         """Copy a card's content to the clipboard without sending paste/post keys or marking done."""
         lang = self._config.language
@@ -3037,26 +3112,7 @@ class SplitPasteWindow(QWidget):
         if not item_media and not text:
             self._set_status(tr("copy_empty", lang))
             return False
-        self._cancel_excel()
-        if item_media:
-            try:
-                mime = item_media.to_mime()
-            except OSError:
-                self._set_status(tr("copy_media_missing", lang))
-                return False
-        else:
-            mime = QMimeData()
-            mime.setText(text)
-        clipboard = QApplication.clipboard()
-        self._queue.writing = True
-        try:
-            win_input.mark_private_clipboard(mime)
-            clipboard.setMimeData(mime)
-            self._queue.internal_sequence = clipboard_sequence()
-        finally:
-            self._queue.writing = False
-        if not clipboard.ownsClipboard() or (not item_media and clipboard.text() != text):
-            self._set_status(tr("copy_failed", lang))
+        if not self._write_clipboard_payload(text=text, media=item_media):
             return False
         self._set_status(tr("copy_success", lang))
         return True

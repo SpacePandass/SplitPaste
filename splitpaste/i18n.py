@@ -32,7 +32,8 @@ _EN: dict[str, str] = {
     "search_no_match": "No matching history",
     "split_no_items": "No items to display under current split rules\n\nAdjust delimiters above or disable \"Ignore empty\"",
     "pinned_header": "Pinned",
-    "pinned_toggle_tip": "Collapse / expand pinned items (saved independently)",
+    "pinned_toggle_tip": "Click to collapse / expand pinned items · Ctrl+Click to copy all pinned (saved independently)",
+    "group_toggle_tip": "Click to collapse / expand · Ctrl+Click to copy full original content",
     "add_pinned_tip": "Add a pinned item directly (keeps clipboard untouched)",
     "add_pinned_title": "Add Pinned Item",
     "add_pinned_hint": "Saved independently in Pinned; clearing history will not remove it.",
@@ -55,6 +56,7 @@ _EN: dict[str, str] = {
     "copy_media_missing": "File was moved, deleted, or is inaccessible",
     "copy_failed": "Failed to write to clipboard",
     "copy_success": "Copied to clipboard (not pasted)",
+    "copy_group_success": "Copied full group to clipboard (not pasted)",
     "empty_hint": "No clipboard history yet\n\nCopy text, images, files or click「Read」\nClick a split card to paste",
     # Settings dialog tabs & buttons
     "settings_title": "SplitPaste Settings",
@@ -92,7 +94,8 @@ _ZH: dict[str, str] = {
     "search_no_match": "未找到匹配的历史记录",
     "split_no_items": "当前拆分规则下没有可显示的条目\n\n可调整上方分隔符或在设置中关闭「忽略空条目」",
     "pinned_header": "已置顶",
-    "pinned_toggle_tip": "点击折叠 / 展开置顶区（置顶项独立保存，清空历史不删除）",
+    "pinned_toggle_tip": "点击折叠 / 展开置顶区 · Ctrl+单击复制全部置顶（置顶项独立保存，清空历史不删除）",
+    "group_toggle_tip": "点击折叠 / 展开此条历史记录 · Ctrl+单击复制整组原文",
     "add_pinned_tip": "新增一条置顶记录（不改变当前剪贴板）",
     "add_pinned_title": "新增置顶记录",
     "add_pinned_hint": "将独立保存到置顶区，清空普通历史不会删除。",
@@ -115,6 +118,7 @@ _ZH: dict[str, str] = {
     "copy_media_missing": "文件已移动、删除或无法访问",
     "copy_failed": "剪贴板写入失败",
     "copy_success": "已复制到剪贴板（未自动粘贴）",
+    "copy_group_success": "已复制整组原文到剪贴板（未自动粘贴）",
     "empty_hint": "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
     "settings_title": "SplitPaste 设置",
     "tab_appearance": "外观与窗口",
@@ -146,3 +150,12 @@ def format_search_count(matched: int, total: int, language: str = "zh_CN") -> tu
         noun = "item" if total == 1 else "items"
         return f"{matched} found", f"Filtered: {matched} of {total} {noun}"
     return f"匹配 {matched}", f"筛选结果：{matched} 项（共 {total} 项）"
+
+
+def format_copy_pinned_status(count: int, language: str = "zh_CN") -> str:
+    """Format localized status text after copying all pinned items to clipboard."""
+    if language == "en_US":
+        if count == 1:
+            return "Copied 1 pinned item to clipboard (not pasted)"
+        return f"Copied all {count} pinned items to clipboard (not pasted)"
+    return f"已复制全部 {count} 条置顶到剪贴板（未自动粘贴）"

@@ -2273,6 +2273,140 @@ def test_copy_target_handles_missing_media_file(window):
     app.QApplication.clipboard().setMimeData.assert_not_called()
 
 
+def test_ctrl_click_group_header_copies_raw_without_toggling_collapse(window, monkeypatch):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    raw = "alpha, beta, gamma"
+    entry = window.add_clipboard_text(raw)
+    assert entry is not None
+    window._pin_card(entry.entry_id, 0)
+    window._pin_card(entry.entry_id, 2)
+    monkeypatch.setattr(app, "foreground_window", lambda: 0)
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 0)
+    window._config.auto_listen = True
+
+    _, group_frame = window._group_frames[entry.entry_id]
+    toggle_btn = group_frame.findChild(app._GroupToggleButton)
+    assert toggle_btn is not None
+    assert "Ctrl+单击复制整组原文" in toggle_btn.toolTip()
+
+    ctrl_press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(5, 5),
+        QPointF(5, 5),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ControlModifier,
+    )
+    toggle_btn.mousePressEvent(ctrl_press)
+
+    clipboard = app.QApplication.clipboard()
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == raw
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b"\0" * 4
+    assert window._queue.internal_sequence == 55
+    assert entry.collapsed is False
+    assert not entry.pasted_indices
+    win_input.send_paste.assert_not_called()
+    assert "已复制整组原文" in window.status_label.text()
+
+    # Auto-listen ignores the internal clipboard change triggered by copy_group.
+    window._on_clipboard_changed()
+    assert len(window._history.entries) == 1
+
+    # Normal click still collapses the group, and Ctrl+Click on a collapsed group still copies without expanding.
+    toggle_btn.click()
+    assert entry.collapsed is True
+    _, collapsed_frame = window._group_frames[entry.entry_id]
+    collapsed_toggle = collapsed_frame.findChild(app._GroupToggleButton)
+    assert collapsed_toggle is not None
+    collapsed_toggle.mousePressEvent(ctrl_press)
+    assert clipboard.setMimeData.call_count == 2
+    assert clipboard.setMimeData.call_args.args[0].text() == raw
+    assert entry.collapsed is True
+
+    # Ctrl+Click on the pinned header copies all pinned items joined by newline without collapsing.
+    assert window._pinned_frame is not None
+    _, pframe = window._pinned_frame
+    ptoggle = pframe.findChild(app._GroupToggleButton)
+    assert ptoggle is not None
+    assert "Ctrl+单击复制全部置顶" in ptoggle.toolTip()
+    ptoggle.mousePressEvent(ctrl_press)
+    assert clipboard.setMimeData.call_count == 3
+    assert clipboard.setMimeData.call_args.args[0].text() == "alpha\ngamma"
+    assert window._pinned.collapsed is False
+    assert "已复制全部 2 条置顶" in window.status_label.text()
+
+
+def test_copy_group_guards_media_excel_busy_and_english_i18n(window, tmp_path):
+    from splitpaste.media import Media
+
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+
+    entry = window.add_clipboard_text("one, two")
+    assert entry is not None
+    window._pin_card(entry.entry_id, 0)
+
+    _, group_frame = window._group_frames[entry.entry_id]
+    toggle_btn = group_frame.findChild(app._GroupToggleButton)
+    assert toggle_btn is not None
+    assert "Ctrl+Click to copy full original content" in toggle_btn.toolTip()
+
+    assert window._pinned_frame is not None
+    _, pframe = window._pinned_frame
+    ptoggle = pframe.findChild(app._GroupToggleButton)
+    assert ptoggle is not None
+    assert "Ctrl+Click to copy all pinned" in ptoggle.toolTip()
+
+    assert window.copy_group(entry.entry_id) is True
+    assert window.status_label.text() == "Copied full group to clipboard (not pasted)"
+    assert window.copy_group(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Copied 1 pinned item to clipboard (not pasted)"
+
+    window._pin_card(entry.entry_id, 1)
+    assert window.copy_group(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Copied all 2 pinned items to clipboard (not pasted)"
+    assert app.QApplication.clipboard().setMimeData.call_args.args[0].text() == "one\ntwo"
+
+    # Excel entry copies its original TSV text.
+    excel_entry = window.add_clipboard_text("A\tB\n1\t2", is_excel=True)
+    assert excel_entry is not None
+    assert window.copy_group(excel_entry.entry_id) is True
+    assert app.QApplication.clipboard().setMimeData.call_args.args[0].text() == "A\tB\n1\t2"
+
+    # Media entry copies valid file URLs and handles missing files gracefully.
+    real_file = tmp_path / "sample.txt"
+    real_file.write_text("hello", encoding="utf-8")
+    media_entry = window.add_clipboard_text(Media(paths=(str(real_file),)).label, media=Media(paths=(str(real_file),)))
+    assert media_entry is not None
+    assert window.copy_group(media_entry.entry_id) is True
+    assert app.QApplication.clipboard().setMimeData.call_args.args[0].hasUrls()
+
+    missing_entry = window.add_clipboard_text(
+        Media(paths=("C:/nonexistent-splitpaste-group-file.txt",)).label,
+        media=Media(paths=("C:/nonexistent-splitpaste-group-file.txt",)),
+    )
+    assert missing_entry is not None
+    assert window.copy_group(missing_entry.entry_id) is False
+    assert window.status_label.text() == "File was moved, deleted, or is inaccessible"
+
+    # Non-existent entry returns False silently.
+    assert window.copy_group("missing-id") is False
+
+    # Active paste queue blocks copy_group.
+    window._select_batch(entry.entry_id)
+    window.paste_next_item()
+    assert window._queue.jobs
+    calls_before = app.QApplication.clipboard().setMimeData.call_count
+    assert window.copy_group(entry.entry_id) is False
+    assert app.QApplication.clipboard().setMimeData.call_count == calls_before
+    assert window.status_label.text() == "Finish or stop the current paste queue before copying"
+
+
+
 
 
 
