@@ -2406,6 +2406,95 @@ def test_copy_group_guards_media_excel_busy_and_english_i18n(window, tmp_path):
     assert window.status_label.text() == "Finish or stop the current paste queue before copying"
 
 
+def test_inline_search_enter_copies_first_match_and_localizes_tooltips(window):
+    older = window.add_clipboard_text("alpha, target-card")
+    latest = window.add_clipboard_text("shared-token, beta")
+    assert older is not None and latest is not None
+    window._toggle_group_collapsed(older.entry_id)
+    window._pin_card(latest.entry_id, 0)
+    window._config.auto_listen = True
+
+    # Default Chinese tooltips mention Ctrl+F and Enter quick-copy.
+    assert "Ctrl+F" in window.search_widget.search_btn.toolTip()
+    assert "Enter" in window.search_widget.line_edit.toolTip()
+
+    clipboard = app.QApplication.clipboard()
+
+    # Pressing Enter with empty/whitespace query is a no-op.
+    window.search_widget.line_edit.setText("   ")
+    window.search_widget.line_edit.returnPressed.emit()
+    clipboard.setMimeData.assert_not_called()
+
+    # Pinned match comes first in display order and is copied without pasting or marking done.
+    window.search_widget.line_edit.setText("shared-token")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == "shared-token"
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b"\0" * 4
+    assert not window._pinned.pasted_indices
+    assert not latest.pasted_indices
+    win_input.send_paste.assert_not_called()
+    assert "已复制到剪贴板" in window.status_label.text()
+
+    # Auto-listen ignores the internal clipboard write from Enter quick-copy.
+    window._on_clipboard_changed()
+    assert len(window._history.entries) == 2
+
+    # History match inside a collapsed group is copied when Enter is pressed.
+    window.search_widget.line_edit.setText("target-card")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == 2
+    assert clipboard.setMimeData.call_args.args[0].text() == "target-card"
+    assert older.collapsed is True
+
+    # Non-matching query reports localized no-match status and does not write clipboard.
+    window.search_widget.line_edit.setText("nonexistent-xyz")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == 2
+    assert window.status_label.text() == "未找到匹配的历史记录"
+
+    # Switching to English localizes search tooltips and no-match feedback.
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+    assert "Ctrl+F" in window.search_widget.search_btn.toolTip()
+    assert "Enter to copy first match" in window.search_widget.line_edit.toolTip()
+    window.search_widget.line_edit.returnPressed.emit()
+    assert window.status_label.text() == "No matching history"
+
+
+def test_inline_search_enter_skips_empty_card_falls_back_to_excel_and_respects_busy(window):
+    # Leading empty card (ignore_empty=False) is skipped in favor of first non-empty match.
+    tab_entry = window.add_clipboard_text("\tsecond-val\tthird-val")
+    excel_entry = window.add_clipboard_text("Item\tQty\nWidget\t42", is_excel=True)
+    assert tab_entry is not None and excel_entry is not None
+
+    clipboard = app.QApplication.clipboard()
+
+    # Multi-keyword group match includes empty index 0, so Enter skips empty and copies "second-val".
+    window.search_widget.line_edit.setText("second-val third-val")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == 1
+    assert clipboard.setMimeData.call_args.args[0].text() == "second-val"
+
+    # Excel grid entry has no card buttons; Enter falls back to copying the group's TSV text.
+    window.search_widget.line_edit.setText("Widget")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == 2
+    assert clipboard.setMimeData.call_args.args[0].text() == "Item\tQty\nWidget\t42"
+
+    # Active paste queue blocks Enter quick-copy.
+    window._select_batch(tab_entry.entry_id)
+    window.paste_next_item()
+    assert window._queue.jobs
+    calls_before = clipboard.setMimeData.call_count
+    window.search_widget.line_edit.setText("second-val")
+    window.search_widget.line_edit.returnPressed.emit()
+    assert clipboard.setMimeData.call_count == calls_before
+    assert "粘贴队列" in window.status_label.text()
+
+
+
 
 
 

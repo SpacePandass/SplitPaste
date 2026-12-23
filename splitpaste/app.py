@@ -487,6 +487,7 @@ class InlineSearchWidget(QWidget):
     query_changed = Signal(str)
     focus_changed = Signal(bool)
     focus_requested = Signal()
+    submit_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -501,7 +502,7 @@ class InlineSearchWidget(QWidget):
         self.search_btn.setObjectName("SecondaryActionBtn")
         self.search_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.search_btn.setToolTip("悬停展开搜索框，输入后自动筛选候选栏")
+        self.search_btn.setToolTip(tr("search_btn_tip"))
         self.search_btn.clicked.connect(lambda: self.expand(focus=True))
         self._stack.addWidget(self.search_btn)
 
@@ -515,8 +516,10 @@ class InlineSearchWidget(QWidget):
         self.line_edit.setObjectName("InlineSearchInput")
         self.line_edit.setMaxLength(128)
         self.line_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.line_edit.setPlaceholderText("搜索历史…")
+        self.line_edit.setPlaceholderText(tr("search_placeholder"))
+        self.line_edit.setToolTip(tr("search_input_tip"))
         self.line_edit.textChanged.connect(self.query_changed.emit)
+        self.line_edit.returnPressed.connect(self.submit_requested.emit)
         self.line_edit.focus_changed.connect(self._on_input_focus_changed)
         self.line_edit.escape_pressed.connect(lambda: self.clear_search(collapse=True))
         self.line_edit.clicked.connect(self.focus_requested.emit)
@@ -557,7 +560,9 @@ class InlineSearchWidget(QWidget):
 
     def apply_language(self, lang: str) -> None:
         self.search_btn.setText(tr("search_btn", lang))
+        self.search_btn.setToolTip(tr("search_btn_tip", lang))
         self.line_edit.setPlaceholderText(tr("search_placeholder", lang))
+        self.line_edit.setToolTip(tr("search_input_tip", lang))
         self.clear_btn.setToolTip(tr("search_clear_tip", lang))
         self._collapsed_width = max(48, self.search_btn.sizeHint().width())
         if not self._expanded and self._anim.state() != QVariantAnimation.State.Running:
@@ -672,6 +677,8 @@ class SplitPasteWindow(QWidget):
         self._no_items_hint: QLabel | None = None
         self._search_query = ""
         self._search_match_count = 0
+        self._search_visible_targets: list[TargetKey] = []
+        self._search_visible_groups: list[str] = []
         self._search_focus_active = False
         self._special_card_keys: set[TargetKey] = set()
         self._next_target: TargetKey | None = None
@@ -1033,6 +1040,7 @@ class SplitPasteWindow(QWidget):
         self.search_widget.query_changed.connect(self._on_search_query_changed)
         self.search_widget.focus_changed.connect(self._on_search_focus_changed)
         self.search_widget.focus_requested.connect(self._focus_search_input)
+        self.search_widget.submit_requested.connect(self._copy_first_search_match)
         footer_row.addWidget(self.search_widget)
 
         grip = QSizeGrip(self.root_container)
@@ -2094,6 +2102,8 @@ class SplitPasteWindow(QWidget):
         appearance_key = astuple(main_appearance) if main_appearance is not None else None
         self._prune_ocr_jobs()
         self._search_match_count = 0
+        self._search_visible_targets = []
+        self._search_visible_groups = []
         self._raw_ids = set()
         self._flat_targets.clear()
         self._target_texts.clear()
@@ -2206,6 +2216,15 @@ class SplitPasteWindow(QWidget):
                 len(visible_indices) if visible_indices else 1
                 for _, _, visible_indices, _ in visible_entries
             )
+            self._search_visible_targets = [
+                *((PINNED_ENTRY_ID, idx) for idx in visible_pinned_indices),
+                *(
+                    (entry.entry_id, idx)
+                    for entry, _, visible_indices, _ in visible_entries
+                    for idx in visible_indices
+                ),
+            ]
+            self._search_visible_groups = [entry.entry_id for entry, _, _, _ in visible_entries]
 
         has_any_visible = bool(visible_pinned_indices) or bool(visible_entries)
         self._set_hint_label("_no_match_hint", tr("search_no_match", self._config.language) if (query and not has_any_visible) else None)
@@ -3088,6 +3107,27 @@ class SplitPasteWindow(QWidget):
                 return False
         self._set_status(tr("copy_group_success", lang))
         return True
+
+    def _copy_first_search_match(self) -> bool:
+        """Copy the first visible search match to clipboard when Enter is pressed in inline search."""
+        if self._is_exiting or self._settings_dialog is not None:
+            return False
+        if not self._search_query.strip():
+            return False
+        if self._search_visible_targets:
+            chosen = self._search_visible_targets[0]
+            for key in self._search_visible_targets:
+                entry_id, idx = key
+                entry = None if entry_id == PINNED_ENTRY_ID else self._history.get(entry_id)
+                has_media = bool(entry is not None and entry.media and idx == 0)
+                if has_media or self._target_texts.get(key):
+                    chosen = key
+                    break
+            return self.copy_target(*chosen)
+        if self._search_visible_groups:
+            return self.copy_group(self._search_visible_groups[0])
+        self._set_status(tr("search_no_match", self._config.language))
+        return False
 
     def copy_target(self, entry_id: str, item_index: int) -> bool:
         """Copy a card's content to the clipboard without sending paste/post keys or marking done."""
