@@ -74,7 +74,13 @@ from splitpaste.paste_queue import PasteJob, PasteQueue
 from splitpaste.settings_dialog import SettingsDialog
 from splitpaste.splitter import SplitOptions
 from splitpaste.icons import app_icon, glyph
-from splitpaste.i18n import format_copy_pinned_status, format_count, format_search_count, tr
+from splitpaste.i18n import (
+    format_copy_excel_status,
+    format_copy_pinned_status,
+    format_count,
+    format_search_count,
+    tr,
+)
 from splitpaste.styles import get_stylesheet, palette
 from splitpaste.win_input import (
     IS_WINDOWS,
@@ -2506,15 +2512,26 @@ class SplitPasteWindow(QWidget):
 
             if not effective_collapsed:
                 if rows:
-                    hint = QLabel("Excel · 松开先预览" if self._config.excel_preview else "Excel · 松开即覆盖，空格会清空目标",
-                                  group_frame)
+                    hint = QLabel(
+                        tr("excel_hint_preview" if self._config.excel_preview else "excel_hint_overwrite", lang),
+                        group_frame,
+                    )
                     hint.setObjectName("HintText")
                     hint.setWordWrap(True)
-                    hint.setToolTip(excel.PREVIEW_NOTICE if self._config.excel_preview else excel.OVERWRITE_NOTICE)
+                    hint.setToolTip(
+                        tr("excel_notice_preview" if self._config.excel_preview else "excel_notice_overwrite", lang)
+                    )
                     group_layout.addWidget(hint)
-                    grid = excel.ExcelGrid(rows, colors, group_frame, preview=self._config.excel_preview)
+                    grid = excel.ExcelGrid(
+                        rows,
+                        colors,
+                        group_frame,
+                        preview=self._config.excel_preview,
+                        language=lang,
+                    )
                     grid.selection_hint.connect(self._set_status)
                     grid.selected_cells.connect(self._paste_excel)
+                    grid.copy_cells.connect(self._copy_excel)
                     group_layout.addWidget(grid)
                 for idx in visible_indices:
                     item_text = items[idx]
@@ -3013,6 +3030,25 @@ class SplitPasteWindow(QWidget):
             self.count_badge.setText(count)
         pinned_part = f"，置顶 {len(self._pinned.items)} 项" if self._pinned.items else ""
         self.count_badge.setToolTip(f"{num_entries} 条历史{pinned_part}，已处理 {done_items} 项，共 {total_items} 项")
+
+    def _copy_excel(self, rows: list[list[str]]) -> bool:
+        """Copy selected Excel grid cells to clipboard as text/TSV without writing to Excel."""
+        lang = self._config.language
+        if self._is_exiting or self._settings_dialog is not None:
+            return False
+        if self._queue.jobs or self._queue.attention is not None:
+            self._set_status(tr("copy_busy", lang))
+            return False
+        if not rows or not rows[0]:
+            return False
+        if not any(cell for row in rows for cell in row):
+            self._set_status(tr("copy_empty", lang))
+            return False
+        tsv = excel.format_cells_tsv(rows)
+        if not self._write_clipboard_payload(text=tsv):
+            return False
+        self._set_status(format_copy_excel_status(len(rows), len(rows[0]), lang))
+        return True
 
     def _paste_excel(self, rows: list[list[str]]) -> None:
         if self._settings_dialog or self._is_exiting:

@@ -2494,6 +2494,110 @@ def test_inline_search_enter_skips_empty_card_falls_back_to_excel_and_respects_b
     assert "粘贴队列" in window.status_label.text()
 
 
+def test_format_cells_tsv_single_and_multiline():
+    assert app.excel.format_cells_tsv([]) == ""
+    assert app.excel.format_cells_tsv([[]]) == ""
+    assert app.excel.format_cells_tsv([["hello"]]) == "hello"
+    assert app.excel.format_cells_tsv([['a\nb\t"c"']]) == 'a\nb\t"c"'
+
+    rows = [["A", "b\tc", ""], ["", 'say "hi"', "X\nY"]]
+    tsv = app.excel.format_cells_tsv(rows)
+    assert app.excel.parse_cells(tsv) == rows
+    assert not tsv.endswith("\n")
+
+
+def test_excel_grid_ctrl_drag_copies_selection_without_pasting(window, qt, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr(app.excel, "is_excel_copy", lambda: True)
+    write = Mock(return_value="ok")
+    monkeypatch.setattr(app.excel, "paste_cells", write)
+    clipboard = app.QApplication.clipboard()
+    clipboard.text.return_value = 'A\tB\tC\r\nD\t\t"X\nY"\r\n'
+    window._config.auto_listen = True
+    window._on_clipboard_changed()
+    monkeypatch.setattr(app, "apply_no_activate_style", Mock())
+    window.resize(520, 620)
+    window.show()
+    qt.processEvents()
+
+    grid = window.items_container.findChild(app.excel.ExcelGrid)
+    assert grid is not None
+    assert "Ctrl+拖选" in grid.toolTip()
+    view = grid.viewport()
+
+    def point(r, c):
+        return grid.visualRect(grid.model().index(r, c)).center()
+
+    # Ctrl+Click single cell copies raw cell text privately without pasting.
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, pos=point(0, 1))
+    assert "复制选区" in window.status_label.text()
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, pos=point(0, 1))
+    write.assert_not_called()
+    win_input.send_paste.assert_not_called()
+    assert clipboard.setMimeData.call_count == 1
+    mime = clipboard.setMimeData.call_args.args[0]
+    assert mime.text() == "B"
+    assert bytes(mime.data('application/x-qt-windows-mime;value="CanIncludeInClipboardHistory"')) == b"\0" * 4
+    assert "已复制 Excel 单元格" in window.status_label.text()
+
+    # Auto-listen ignores internal clipboard write from Excel copy-only.
+    window._on_clipboard_changed()
+    assert len(window._history.entries) == 1
+
+    # Ctrl+Drag multi-cell range copies TSV even if foreground window changes mid-drag.
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, pos=point(1, 2))
+    QTest.mouseMove(view, point(0, 1))
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 99999)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, pos=point(0, 1))
+    write.assert_not_called()
+    assert clipboard.setMimeData.call_count == 2
+    tsv = clipboard.setMimeData.call_args.args[0].text()
+    assert app.excel.parse_cells(tsv) == [["B", "C"], ["", "X\nY"]]
+    assert "2 行 × 2 列" in window.status_label.text()
+
+    # Ctrl+Click on an empty cell reports empty status without writing clipboard.
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, pos=point(1, 1))
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, pos=point(1, 1))
+    assert clipboard.setMimeData.call_count == 2
+    assert window.status_label.text() == "空条目无需复制"
+
+    # Releasing outside the grid cancels copy-only.
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, pos=point(0, 0))
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, pos=QPoint(-10, 2))
+    assert clipboard.setMimeData.call_count == 2
+
+    # Switching to English localizes Excel grid hints, tooltips, and copy status.
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+    window._rebuild_history_view()
+    qt.processEvents()
+    excel_entry_id = window._history.entries[0].entry_id
+    en_frame = window._group_frames[excel_entry_id][1]
+    en_grid = en_frame.findChild(app.excel.ExcelGrid)
+    assert en_grid is not None
+    assert "Ctrl+Drag to copy only" in en_grid.toolTip()
+    en_view = en_grid.viewport()
+    QTest.mousePress(en_view, Qt.LeftButton, Qt.ControlModifier, pos=en_grid.visualRect(en_grid.model().index(0, 0)).center())
+    assert "Release to copy selection" in window.status_label.text()
+    QTest.mouseRelease(en_view, Qt.LeftButton, Qt.ControlModifier, pos=en_grid.visualRect(en_grid.model().index(0, 0)).center())
+    assert window.status_label.text() == "Copied Excel cell to clipboard (not pasted)"
+    assert window._copy_excel([["A", "B"], ["C", "D"]]) is True
+    assert window.status_label.text() == "Copied Excel selection to clipboard · 2×2 (not pasted)"
+
+    # Active paste queue blocks Excel copy-only.
+    text_entry = window.add_clipboard_text("alpha, beta")
+    assert text_entry is not None
+    monkeypatch.setattr(win_input, "foreground_window", lambda: 43210)
+    window._select_batch(text_entry.entry_id)
+    window.paste_next_item()
+    assert window._queue.jobs
+    assert window._copy_excel([["A"]]) is False
+    assert "paste queue" in window.status_label.text().lower()
+
+
+
 
 
 

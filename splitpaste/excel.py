@@ -6,14 +6,16 @@ from dataclasses import dataclass
 from io import StringIO
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QAbstractTableModel, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from splitpaste import win_input
+from splitpaste.i18n import tr
 
-OVERWRITE_NOTICE = "松开将覆盖目标；空单元格会清空目标格，可能无法撤销。移出网格再松开可取消。"
-PREVIEW_NOTICE = "松开时先预览目标；空单元格会清空目标格，写入可能无法撤销。移出网格可取消。"
+OVERWRITE_NOTICE = tr("excel_notice_overwrite", "zh_CN")
+PREVIEW_NOTICE = tr("excel_notice_preview", "zh_CN")
+COPY_NOTICE = tr("excel_notice_copy", "zh_CN")
 
 
 MAX_GRID_CELLS = 25000
@@ -47,6 +49,19 @@ def parse_cells(text: str) -> list[list[str]]:
     for row in rows:
         row.extend([""] * (width - len(row)))
     return rows
+
+
+def format_cells_tsv(rows: list[list[str]]) -> str:
+    """Serialize selected Excel cells for clipboard copy (raw for 1x1, Excel TSV for ranges)."""
+    if not rows or not rows[0]:
+        return ""
+    if len(rows) == 1 and len(rows[0]) == 1:
+        return rows[0][0]
+    buf = StringIO()
+    writer = csv.writer(buf, delimiter="\t", lineterminator="\n")
+    writer.writerows(rows)
+    text = buf.getvalue()
+    return text[:-1] if text.endswith("\n") else text
 
 
 def column_name(number: int) -> str:
@@ -106,17 +121,19 @@ class GridHeader(QHeaderView):
 
 class ExcelGrid(QTableView):
     selected_cells = Signal(object)
+    copy_cells = Signal(object)
     selection_hint = Signal(str)
 
-    def __init__(self, rows, colors, parent, *, preview=False):
+    def __init__(self, rows, colors, parent, *, preview=False, language="zh_CN"):
         super().__init__(parent)
         self.setModel(CellModel(rows, self))
         self.setFocusPolicy(Qt.NoFocus)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setSelectionMode(QAbstractItemView.ContiguousSelection)
         self.setWordWrap(False)
-        self._notice = PREVIEW_NOTICE if preview else OVERWRITE_NOTICE
-        self.setToolTip("先在 Excel 点选目标起始格。 " + self._notice)
+        self._notice = tr("excel_notice_preview" if preview else "excel_notice_overwrite", language)
+        self._copy_notice = tr("excel_notice_copy", language)
+        self.setToolTip(tr("excel_grid_tip_prefix", language) + self._notice)
         self.setMouseTracking(True)
         self.setAlternatingRowColors(True)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -150,6 +167,16 @@ class ExcelGrid(QTableView):
             QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
         """.format(**colors))
         self._anchor = None
+        self._copy_mode = False
+
+    def selectionCommand(self, index, event=None):
+        if (
+            event is not None
+            and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease)
+            and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        ):
+            return QItemSelectionModel.SelectionFlag.ClearAndSelect
+        return super().selectionCommand(index, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -179,21 +206,25 @@ class ExcelGrid(QTableView):
 
     def mousePressEvent(self, event):
         self._anchor = None
+        self._copy_mode = False
         if event.button() == Qt.LeftButton:
             index = self.indexAt(event.position().toPoint())
             if index.isValid():
                 self._anchor = index
+                self._copy_mode = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 self._target = win_input.foreground_window()
                 self.clearSelection()
-                self.selection_hint.emit(self._notice)
+                self.selection_hint.emit(self._copy_notice if self._copy_mode else self._notice)
                 super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         start, self._anchor = self._anchor, None
+        copy_mode, self._copy_mode = self._copy_mode, False
         if start is None or event.button() != Qt.LeftButton:
             return
+        copy_mode = copy_mode or bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         super().mouseReleaseEvent(event)
-        if self._target != win_input.foreground_window():
+        if not copy_mode and self._target != win_input.foreground_window():
             self.clearSelection()
             return
         end = self.indexAt(event.position().toPoint())
@@ -202,7 +233,11 @@ class ExcelGrid(QTableView):
             return
         top, bottom = sorted((start.row(), end.row()))
         left, right = sorted((start.column(), end.column()))
-        self.selected_cells.emit([row[left:right + 1] for row in self.model().rows[top:bottom + 1]])
+        selected = [row[left:right + 1] for row in self.model().rows[top:bottom + 1]]
+        if copy_mode:
+            self.copy_cells.emit(selected)
+        else:
+            self.selected_cells.emit(selected)
 
 
 def _excel_window(hwnd):

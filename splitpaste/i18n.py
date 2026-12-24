@@ -59,6 +59,12 @@ _EN: dict[str, str] = {
     "copy_failed": "Failed to write to clipboard",
     "copy_success": "Copied to clipboard (not pasted)",
     "copy_group_success": "Copied full group to clipboard (not pasted)",
+    "excel_hint_preview": "Excel · Release to preview · Ctrl+Drag to copy",
+    "excel_hint_overwrite": "Excel · Release to overwrite · Ctrl+Drag to copy",
+    "excel_notice_preview": "Release to preview target; empty cells clear destination and may not be undoable. Move outside grid to cancel.",
+    "excel_notice_overwrite": "Release to overwrite target; empty cells clear destination and may not be undoable. Move outside grid to cancel.",
+    "excel_notice_copy": "Release to copy selection to clipboard (not pasted). Move outside grid to cancel.",
+    "excel_grid_tip_prefix": "Select target cell in Excel first, or Ctrl+Drag to copy only. ",
     "empty_hint": "No clipboard history yet\n\nCopy text, images, files or click「Read」\nClick a split card to paste",
     # Settings dialog tabs & buttons
     "settings_title": "SplitPaste Settings",
@@ -123,6 +129,12 @@ _ZH: dict[str, str] = {
     "copy_failed": "剪贴板写入失败",
     "copy_success": "已复制到剪贴板（未自动粘贴）",
     "copy_group_success": "已复制整组原文到剪贴板（未自动粘贴）",
+    "excel_hint_preview": "Excel · 松开先预览 · Ctrl+拖选仅复制",
+    "excel_hint_overwrite": "Excel · 松开即覆盖，空格会清空目标 · Ctrl+拖选仅复制",
+    "excel_notice_preview": "松开时先预览目标；空单元格会清空目标格，写入可能无法撤销。移出网格可取消。",
+    "excel_notice_overwrite": "松开将覆盖目标；空单元格会清空目标格，可能无法撤销。移出网格再松开可取消。",
+    "excel_notice_copy": "松开将复制选区到剪贴板（不自动粘贴）。移出网格再松开可取消。",
+    "excel_grid_tip_prefix": "先在 Excel 点选目标起始格，或 Ctrl+拖选仅复制。 ",
     "empty_hint": "暂无剪贴板记录\n\n复制文本、图片、文件或点击「读取」\n拆分后点击条目即可粘贴",
     "settings_title": "SplitPaste 设置",
     "tab_appearance": "外观与窗口",
@@ -163,3 +175,14 @@ def format_copy_pinned_status(count: int, language: str = "zh_CN") -> str:
             return "Copied 1 pinned item to clipboard (not pasted)"
         return f"Copied all {count} pinned items to clipboard (not pasted)"
     return f"已复制全部 {count} 条置顶到剪贴板（未自动粘贴）"
+
+
+def format_copy_excel_status(row_count: int, col_count: int, language: str = "zh_CN") -> str:
+    """Format localized status text after copying an Excel grid selection to clipboard."""
+    if row_count == 1 and col_count == 1:
+        if language == "en_US":
+            return "Copied Excel cell to clipboard (not pasted)"
+        return "已复制 Excel 单元格到剪贴板（未自动粘贴）"
+    if language == "en_US":
+        return f"Copied Excel selection to clipboard · {row_count}×{col_count} (not pasted)"
+    return f"已复制 Excel 选区到剪贴板 · {row_count} 行 × {col_count} 列（未自动粘贴）"
