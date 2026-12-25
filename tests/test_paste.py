@@ -2597,6 +2597,156 @@ def test_excel_grid_ctrl_drag_copies_selection_without_pasting(window, qt, monke
     assert "paste queue" in window.status_label.text().lower()
 
 
+def test_group_and_pinned_header_right_click_toggles_all_done(window):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    older = window.add_clipboard_text("one, two")
+    latest = window.add_clipboard_text("alpha, beta, gamma")
+    assert older is not None and latest is not None
+    window._pin_card(latest.entry_id, 0)
+    window._pin_card(latest.entry_id, 2)
+
+    right_press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(8, 8),
+        QPointF(8, 8),
+        Qt.MouseButton.RightButton,
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+
+    # Mark one item done first, then right-click group header to mark all 3 done.
+    window._toggle_item_pasted(latest.entry_id, 1)
+    _, group_frame = window._group_frames[latest.entry_id]
+    toggle_btn = group_frame.findChild(app._GroupToggleButton)
+    assert toggle_btn is not None
+    assert "右键切换整组完成状态" in toggle_btn.toolTip()
+
+    toggle_btn.mousePressEvent(right_press)
+    assert latest.pasted_indices == {0, 1, 2}
+    assert latest.collapsed is False
+    assert window._next_target is None
+    assert all(
+        window._card_buttons[(latest.entry_id, i)].property("state") == "pasted"
+        for i in range(3)
+    )
+    assert "已将整组 3 项标记为完成" in window.status_label.text()
+    win_input.send_paste.assert_not_called()
+
+    # Right-click again clears all done markers and resets active batch cursor to item 0.
+    window._batch_start = 2
+    toggle_btn.mousePressEvent(right_press)
+    assert latest.pasted_indices == set()
+    assert window._batch_start == 0
+    assert window._next_target == (latest.entry_id, 0)
+    assert window._card_buttons[(latest.entry_id, 0)].property("state") == "next"
+    assert "已取消整组 3 项的处理标记" in window.status_label.text()
+
+    # Right-click on a collapsed non-active group works without expanding or switching active batch.
+    window._toggle_group_collapsed(older.entry_id)
+    assert older.collapsed is True
+    _, older_frame = window._group_frames[older.entry_id]
+    older_toggle = older_frame.findChild(app._GroupToggleButton)
+    assert older_toggle is not None
+    older_toggle.mousePressEvent(right_press)
+    assert older.pasted_indices == {0, 1}
+    assert older.collapsed is True
+    assert window._active_entry_id == latest.entry_id
+    assert window.count_badge.text() == "2/7"
+
+    # Right-click on pinned header toggles all pinned items done/undone without collapsing.
+    window._select_batch(app.PINNED_ENTRY_ID)
+    assert window._pinned_frame is not None
+    _, pframe = window._pinned_frame
+    ptoggle = pframe.findChild(app._GroupToggleButton)
+    assert ptoggle is not None
+    assert "右键切换全部完成状态" in ptoggle.toolTip()
+
+    ptoggle.mousePressEvent(right_press)
+    assert window._pinned.pasted_indices == {0, 1}
+    assert window._pinned.collapsed is False
+    assert window._next_target is None
+    assert "已将全部 2 条置顶标记为完成" in window.status_label.text()
+
+    window._batch_start = 1
+    ptoggle.mousePressEvent(right_press)
+    assert window._pinned.pasted_indices == set()
+    assert window._batch_start == 0
+    assert window._next_target == (app.PINNED_ENTRY_ID, 0)
+    assert "已取消全部 2 条置顶的处理标记" in window.status_label.text()
+
+
+def test_toggle_group_pasted_guards_excel_attention_and_english_i18n(window):
+    window._config.language = "en_US"
+    window._apply_config_to_ui()
+
+    single = window.add_clipboard_text("solo")
+    excel_entry = window.add_clipboard_text("A\tB\n1\t2", is_excel=True)
+    assert single is not None and excel_entry is not None
+    window._pin_card(single.entry_id, 0)
+
+    # Tooltips localize in English; Excel grid header omits right-click done hint.
+    _, single_frame = window._group_frames[single.entry_id]
+    single_toggle = single_frame.findChild(app._GroupToggleButton)
+    assert single_toggle is not None
+    assert "Right-click to toggle all done" in single_toggle.toolTip()
+
+    _, excel_frame = window._group_frames[excel_entry.entry_id]
+    excel_toggle = excel_frame.findChild(app._GroupToggleButton)
+    assert excel_toggle is not None
+    assert "Right-click" not in excel_toggle.toolTip()
+
+    assert window._pinned_frame is not None
+    _, pframe = window._pinned_frame
+    ptoggle = pframe.findChild(app._GroupToggleButton)
+    assert ptoggle is not None
+    assert "Right-click to toggle all done" in ptoggle.toolTip()
+
+    # Excel grid entry and missing entry are clean no-ops.
+    assert window.toggle_group_pasted(excel_entry.entry_id) is False
+    assert window.toggle_group_pasted("missing-id") is False
+
+    # Singular English status messages for 1-item group and 1-item pinned section.
+    assert window.toggle_group_pasted(single.entry_id) is True
+    assert window.status_label.text() == "Marked 1 item in group as done (not pasted)"
+    assert window.toggle_group_pasted(single.entry_id) is True
+    assert window.status_label.text() == "Cleared done marker for 1 item in group (not pasted)"
+
+    assert window.toggle_group_pasted(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Marked 1 pinned item as done (not pasted)"
+    assert window.toggle_group_pasted(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Cleared done marker for 1 pinned item (not pasted)"
+
+    # Plural English status messages.
+    multi = window.add_clipboard_text("x, y")
+    assert multi is not None
+    window._pin_card(multi.entry_id, 0)
+    assert window.toggle_group_pasted(multi.entry_id) is True
+    assert window.status_label.text() == "Marked all 2 items in group as done (not pasted)"
+    assert window.toggle_group_pasted(multi.entry_id) is True
+    assert window.status_label.text() == "Cleared done markers for all 2 items in group (not pasted)"
+    assert window.toggle_group_pasted(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Marked all 2 pinned items as done (not pasted)"
+    assert window.toggle_group_pasted(app.PINNED_ENTRY_ID) is True
+    assert window.status_label.text() == "Cleared done markers for all 2 pinned items (not pasted)"
+
+    # Pending attention state blocks toggling and reports localized status.
+    window._queue.attention = paste_queue.PasteJob(
+        key=(multi.entry_id, 0),
+        text="x",
+        hwnd=43210,
+        post_key="tab",
+        click_delay=0,
+        post_delay=0,
+    )
+    assert window.toggle_group_pasted(multi.entry_id) is False
+    assert multi.pasted_indices == set()
+    assert window.status_label.text() == "Resolve the pending item before changing done markers"
+    window._queue.dismiss_attention()
+
+
+
 
 
 

@@ -34,8 +34,10 @@ _EN: dict[str, str] = {
     "search_no_match": "No matching history",
     "split_no_items": "No items to display under current split rules\n\nAdjust delimiters above or disable \"Ignore empty\"",
     "pinned_header": "Pinned",
-    "pinned_toggle_tip": "Click to collapse / expand pinned items · Ctrl+Click to copy all pinned (saved independently)",
-    "group_toggle_tip": "Click to collapse / expand · Ctrl+Click to copy full original content",
+    "pinned_toggle_tip": "Click to collapse / expand pinned items · Ctrl+Click to copy all pinned · Right-click to toggle all done (saved independently)",
+    "group_toggle_tip": "Click to collapse / expand · Ctrl+Click to copy full original content · Right-click to toggle all done",
+    "excel_group_toggle_tip": "Click to collapse / expand · Ctrl+Click to copy full original content",
+    "toggle_done_attention": "Resolve the pending item before changing done markers",
     "add_pinned_tip": "Add a pinned item directly (keeps clipboard untouched)",
     "add_pinned_title": "Add Pinned Item",
     "add_pinned_hint": "Saved independently in Pinned; clearing history will not remove it.",
@@ -104,8 +106,10 @@ _ZH: dict[str, str] = {
     "search_no_match": "未找到匹配的历史记录",
     "split_no_items": "当前拆分规则下没有可显示的条目\n\n可调整上方分隔符或在设置中关闭「忽略空条目」",
     "pinned_header": "已置顶",
-    "pinned_toggle_tip": "点击折叠 / 展开置顶区 · Ctrl+单击复制全部置顶（置顶项独立保存，清空历史不删除）",
-    "group_toggle_tip": "点击折叠 / 展开此条历史记录 · Ctrl+单击复制整组原文",
+    "pinned_toggle_tip": "点击折叠 / 展开置顶区 · Ctrl+单击复制全部置顶 · 右键切换全部完成状态（置顶项独立保存，清空历史不删除）",
+    "group_toggle_tip": "点击折叠 / 展开此条历史记录 · Ctrl+单击复制整组原文 · 右键切换整组完成状态",
+    "excel_group_toggle_tip": "点击折叠 / 展开此条历史记录 · Ctrl+单击复制整组原文",
+    "toggle_done_attention": "请先用核对按钮处理上一项",
     "add_pinned_tip": "新增一条置顶记录（不改变当前剪贴板）",
     "add_pinned_title": "新增置顶记录",
     "add_pinned_hint": "将独立保存到置顶区，清空普通历史不会删除。",
@@ -186,3 +190,36 @@ def format_copy_excel_status(row_count: int, col_count: int, language: str = "zh
     if language == "en_US":
         return f"Copied Excel selection to clipboard · {row_count}×{col_count} (not pasted)"
     return f"已复制 Excel 选区到剪贴板 · {row_count} 行 × {col_count} 列（未自动粘贴）"
+
+
+def format_toggle_group_done_status(
+    count: int,
+    *,
+    marked_done: bool,
+    is_pinned: bool = False,
+    language: str = "zh_CN",
+) -> str:
+    """Format localized status text after right-clicking a group/pinned header to toggle done markers."""
+    if language == "en_US":
+        if is_pinned:
+            if marked_done:
+                if count == 1:
+                    return "Marked 1 pinned item as done (not pasted)"
+                return f"Marked all {count} pinned items as done (not pasted)"
+            if count == 1:
+                return "Cleared done marker for 1 pinned item (not pasted)"
+            return f"Cleared done markers for all {count} pinned items (not pasted)"
+        if marked_done:
+            if count == 1:
+                return "Marked 1 item in group as done (not pasted)"
+            return f"Marked all {count} items in group as done (not pasted)"
+        if count == 1:
+            return "Cleared done marker for 1 item in group (not pasted)"
+        return f"Cleared done markers for all {count} items in group (not pasted)"
+    if is_pinned:
+        if marked_done:
+            return f"已将全部 {count} 条置顶标记为完成（未发送粘贴）"
+        return f"已取消全部 {count} 条置顶的处理标记（未发送粘贴）"
+    if marked_done:
+        return f"已将整组 {count} 项标记为完成（未发送粘贴）"
+    return f"已取消整组 {count} 项的处理标记（未发送粘贴）"

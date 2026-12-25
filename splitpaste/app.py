@@ -79,6 +79,7 @@ from splitpaste.i18n import (
     format_copy_pinned_status,
     format_count,
     format_search_count,
+    format_toggle_group_done_status,
     tr,
 )
 from splitpaste.styles import get_stylesheet, palette
@@ -321,9 +322,10 @@ class ItemCardButton(QPushButton):
 
 
 class _GroupToggleButton(QPushButton):
-    """Group header button: left-click toggles collapse, Ctrl+click copies group content."""
+    """Group header button: left-click toggles collapse, Ctrl+click copies, right-click toggles all done."""
 
     copy_requested = Signal()
+    right_clicked = Signal()
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if (
@@ -332,6 +334,10 @@ class _GroupToggleButton(QPushButton):
         ):
             event.accept()
             self.copy_requested.emit()
+            return
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            self.right_clicked.emit()
             return
         super().mousePressEvent(event)
 
@@ -2295,6 +2301,7 @@ class SplitPasteWindow(QWidget):
                 ptoggle.setCursor(Qt.CursorShape.PointingHandCursor)
                 ptoggle.setToolTip(tr("pinned_toggle_tip", lang))
                 ptoggle.copy_requested.connect(lambda: self.copy_group(PINNED_ENTRY_ID))
+                ptoggle.right_clicked.connect(lambda: self.toggle_group_pasted(PINNED_ENTRY_ID))
                 ptoggle.clicked.connect(self._toggle_pinned_collapsed)
                 phdr.addWidget(ptoggle, stretch=1)
 
@@ -2461,8 +2468,9 @@ class SplitPasteWindow(QWidget):
             toggle_btn.setObjectName("GroupToggleBtn")
             toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            toggle_btn.setToolTip(tr("group_toggle_tip", lang))
+            toggle_btn.setToolTip(tr("excel_group_toggle_tip" if rows else "group_toggle_tip", lang))
             toggle_btn.copy_requested.connect(lambda eid=entry.entry_id: self.copy_group(eid))
+            toggle_btn.right_clicked.connect(lambda eid=entry.entry_id: self.toggle_group_pasted(eid))
             toggle_btn.clicked.connect(lambda _c, eid=entry.entry_id: self._toggle_group_collapsed(eid))
             hdr_row.addWidget(toggle_btn, stretch=1)
 
@@ -3341,6 +3349,43 @@ class SplitPasteWindow(QWidget):
         self._next_target = self._find_first_unpasted()
         self._refresh_card_states(((entry_id, item_index),))
         self._set_status(message)
+
+    def toggle_group_pasted(self, entry_id: str) -> bool:
+        """Toggle done markers for all items in a history group or pinned section without pasting."""
+        if self._is_exiting or self._settings_dialog is not None:
+            return False
+        self._queue.cancel()
+        lang = self._config.language
+        if self._queue.attention is not None:
+            self._set_status(tr("toggle_done_attention", lang))
+            return False
+        is_pinned = entry_id == PINNED_ENTRY_ID
+        if is_pinned:
+            count = len(self._pinned.items)
+            if count <= 0:
+                return False
+            pasted_set = self._pinned.pasted_indices
+        else:
+            entry = self._history.get(entry_id)
+            count = self._entry_counts.get(entry_id, 0)
+            if entry is None or count <= 0:
+                return False
+            pasted_set = entry.pasted_indices
+        all_indices = set(range(count))
+        mark_done = not all_indices.issubset(pasted_set)
+        changed = [(entry_id, i) for i in range(count)]
+        if mark_done:
+            pasted_set.update(all_indices)
+        else:
+            pasted_set.clear()
+            if entry_id == self._active_entry_id:
+                self._batch_start = 0
+        self._next_target = self._find_first_unpasted()
+        self._refresh_card_states(changed)
+        self._set_status(
+            format_toggle_group_done_status(count, marked_done=mark_done, is_pinned=is_pinned, language=lang)
+        )
+        return True
 
     def _toggle_group_collapsed(self, entry_id: str) -> None:
         entry = self._history.get(entry_id)
